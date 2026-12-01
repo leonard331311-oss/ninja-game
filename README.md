@@ -4,14 +4,22 @@ A small, fast survival game that runs directly in your browser. Play as a ninja,
 
 ## Play
 
-Open [the game on GitHub Pages](https://leonard331311-oss.github.io/ninja-game/) or open `index.html` in a modern browser. The game starts when you press **Space** or tap the arena.
+Open [the game on GitHub Pages](https://leonard331311-oss.github.io/ninja-game/) or open `index.html` in a modern browser. Choose **Play** from the main menu to begin.
 
 ### Controls
 
-- **Computer:** Move with **W A S D** or the **arrow keys**. Click in the arena to throw a shuriken toward that point.
-- **Touchscreen:** Drag the joystick in the lower-left corner to move. Tap **ATTACK** to throw a shuriken at the nearest zombie. You can also tap in the arena to aim and throw toward that point.
+- **Computer:** Move with **W A S D** or the **arrow keys**. Click or hold in the arena to throw shuriken toward that point.
+- **Touchscreen:** Drag the joystick in the lower-left corner to move. Hold **ATTACK** to repeatedly target the nearest zombie. You can also hold in the arena to fire toward that point.
 
 Avoid the zombies. They follow you, drain your health when they touch you, and arrive more frequently as time passes. Your run ends when your health reaches zero. The game reports how many zombies you defeated and how long you survived.
+
+## Chests and upgrades
+
+Each defeated zombie has a 1% chance to drop a chest. Walk over the chest to pause the game and choose one of three randomly selected upgrade cards with double their normal effect. Regular choices are also awarded at score milestones such as 10, 25, 50, and 100.
+
+Upgrades have three rarities: **Common**, **Rare**, and red **Mythic** cards. Common upgrades appear most often, while Mythic upgrades are the least likely. More Projectiles and Ricochet are Mythic. Upgrades can improve damage, attack speed, projectile speed, movement speed, maximum health, health regeneration, life steal, pierce, stored burst charges, simultaneous projectiles, or ricochets. Ricochets are resolved before a projectile uses its remaining pierces.
+
+Stars recharge over time. **Attack Speed** makes them recharge faster, while **Burst** increases how many charged attacks you can save for later.
 
 ## Best score
 

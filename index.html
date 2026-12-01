@@ -63,6 +63,10 @@
       touch-action: none;
     }
 
+    .touch-controls.is-hidden {
+      display: none !important;
+    }
+
     .joystick, .attack-button {
       pointer-events: auto;
       touch-action: none;
@@ -132,7 +136,7 @@
 </head>
 <body>
   <main class="game-shell" aria-label="Ninja Head Survival game">
-    <canvas id="gameCanvas" width="1200" height="800" aria-label="Game arena. Tap to start, aim and throw stars; use the on-screen controls to move and attack."></canvas>
+    <canvas id="gameCanvas" width="1200" height="800" tabindex="0" aria-label="Ninja Head Survival. Use the menu to play, change settings, or quit."></canvas>
     <div class="touch-controls" aria-label="Touch controls">
       <div class="joystick" id="joystick" role="application" aria-label="Movement joystick">
         <div class="joystick-knob" id="joystickKnob"></div>
@@ -143,8 +147,10 @@
 
   <script>
     // Update this single value for each release, following MAJOR.MINOR.PATCH.
-    const APP_VERSION = "1.0.1";
+    const APP_VERSION = "1.3.0";
     const HIGH_SCORE_KEY = "ninja-head-survival-high-score";
+    const SETTINGS_KEY = "ninja-head-survival-settings";
+    const CHEST_DROP_CHANCE = 0.01;
     const canvas = document.getElementById("gameCanvas");
     const ctx = canvas.getContext("2d");
     const gameShell = document.querySelector(".game-shell");
@@ -156,16 +162,49 @@
     const HEIGHT = canvas.height;
     const keys = {};
 
-    let state = "start";
+    let state = "menu";
     let player;
     let zombies = [];
     let stars = [];
+    let chests = [];
+    let bloodParticles = [];
+    let upgradeChoices = [];
+    let upgradeSource = "score";
+    let upgradeMultiplier = 1;
+    let nextUpgradeScore = 10;
+    let pendingScoreUpgrade = false;
+    let menuSelection = 0;
+    let settingsSelection = 0;
+    let pauseSelection = 0;
+    let settingsReturnState = "menu";
+    let nextZombieId = 1;
     let lastTime = 0;
     let spawnTimer = 0;
     let survivalTime = 0;
     let killCount = 0;
+    let shakeTime = 0;
     let highScore = loadHighScore();
+    let settings = loadSettings();
     const touchMove = { x: 0, y: 0 };
+    const menuButtons = [];
+    const upgradeCards = [];
+    const pauseButtons = [];
+    const hudPauseButton = { x: WIDTH / 2 - 66, y: 20, width: 132, height: 42 };
+    const heldAttack = { active: false, pointerId: null, autoTarget: false, x: 0, y: 0 };
+
+    const UPGRADE_POOL = [
+      { id: "damage", name: "Damage", icon: "DMG", rarity: "Common", value: 0.5 },
+      { id: "attackSpeed", name: "Attack Speed", icon: "ATK", rarity: "Common", value: 5 },
+      { id: "projectileSpeed", name: "Projectile Speed", icon: "FAST", rarity: "Common", value: 80 },
+      { id: "speed", name: "Movement Speed", icon: "MOVE", rarity: "Common", value: 15 },
+      { id: "maxHealth", name: "Max Health", icon: "HP", rarity: "Common", value: 4 },
+      { id: "healthRegeneration", name: "Health Regeneration", icon: "REGEN", rarity: "Common", value: 0.05 },
+      { id: "lifeSteal", name: "Life Steal", icon: "LIFE", rarity: "Rare", value: 0.1 },
+      { id: "pierce", name: "Pierce", icon: "PIERCE", rarity: "Rare", value: 1 },
+      { id: "burst", name: "Burst", icon: "BURST", rarity: "Rare", value: 1 },
+      { id: "moreProjectiles", name: "More Projectiles", icon: "+STAR", rarity: "Mythic", value: 1 },
+      { id: "ricochet", name: "Ricochet", icon: "BOUNCE", rarity: "Mythic", value: 1 }
+    ];
 
     function loadHighScore() {
       try {
@@ -186,14 +225,52 @@
       }
     }
 
+    function loadSettings() {
+      const defaults = { screenShake: true };
+      try {
+        return { ...defaults, ...JSON.parse(localStorage.getItem(SETTINGS_KEY) || "{}") };
+      } catch (error) {
+        return defaults;
+      }
+    }
+
+    function saveSettings() {
+      try {
+        localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
+      } catch (error) {
+        // Settings simply remain active for this session when storage is unavailable.
+      }
+    }
+
+    function setState(nextState) {
+      state = nextState;
+      const showControls = state === "playing";
+      document.querySelector(".touch-controls").classList.toggle("is-hidden", !showControls);
+      if (!showControls) {
+        resetJoystick();
+        stopHeldAttack();
+      }
+    }
+
     class Player {
       constructor() {
         this.x = WIDTH / 2;
         this.y = HEIGHT / 2;
         this.radius = 28;
-        this.speed = 260;
-        this.maxHealth = 100;
+        this.speed = 130;
+        this.maxHealth = 10;
         this.health = this.maxHealth;
+        this.damage = 1;
+        this.attackCooldown = 0.55;
+        this.projectileSpeed = 650;
+        this.healthRegeneration = 0;
+        this.lifeSteal = 0;
+        this.pierce = 0;
+        this.burst = 0;
+        this.moreProjectiles = 0;
+        this.ricochet = 0;
+        this.attackCharges = 1;
+        this.rechargeTimer = 0;
       }
 
       update(dt) {
@@ -219,6 +296,21 @@
 
         this.x = clamp(this.x, this.radius, WIDTH - this.radius);
         this.y = clamp(this.y, this.radius, HEIGHT - this.radius);
+
+        if (this.healthRegeneration > 0) {
+          this.health = Math.min(this.maxHealth, this.health + this.healthRegeneration * dt);
+        }
+
+        const maxCharges = 1 + this.burst;
+        if (this.attackCharges < maxCharges) {
+          this.rechargeTimer += dt;
+          while (this.rechargeTimer >= this.attackCooldown && this.attackCharges < maxCharges) {
+            this.rechargeTimer -= this.attackCooldown;
+            this.attackCharges += 1;
+          }
+        } else {
+          this.rechargeTimer = 0;
+        }
       }
 
       draw() {
@@ -269,15 +361,22 @@
 
     class Zombie {
       constructor(x, y) {
+        this.id = nextZombieId++;
         this.x = x;
         this.y = y;
         this.radius = 25;
-        this.speed = 54 + Math.random() * 22;
-        this.maxHealth = 90;
+        const scoreStrength = killCount;
+        this.speed = (54 + Math.random() * 22) * (1 + Math.min(0.5, scoreStrength * 0.003));
+        this.maxHealth = 2 + scoreStrength * 0.025;
         this.health = this.maxHealth;
+        this.attackDamage = 1 + Math.floor(scoreStrength / 50) * 0.25;
+        this.attackCooldown = Math.max(0.5, 1.1 - scoreStrength * 0.002);
+        this.attackTimer = Math.random() * 0.25;
+        this.dead = false;
       }
 
       update(dt, target) {
+        this.attackTimer = Math.max(0, this.attackTimer - dt);
         const dx = target.x - this.x;
         const dy = target.y - this.y;
         const distance = Math.hypot(dx, dy) || 1;
@@ -346,20 +445,34 @@
     }
 
     class ThrowingStar {
-      constructor(x, y, targetX, targetY) {
+      constructor(x, y, targetX, targetY, angleOffset = 0, laneOffset = 0) {
         this.x = x;
         this.y = y;
         this.radius = 12;
-        this.speed = 650;
-        this.damage = 46;
+        this.speed = player.projectileSpeed;
+        this.damage = player.damage;
+        this.piercesLeft = player.pierce;
+        this.ricochetsLeft = player.ricochet;
+        this.hitZombieIds = new Set();
         this.rotation = 0;
         this.alive = true;
 
         const dx = targetX - x;
         const dy = targetY - y;
         const distance = Math.hypot(dx, dy) || 1;
-        this.vx = (dx / distance) * this.speed;
-        this.vy = (dy / distance) * this.speed;
+        const baseAngle = Math.atan2(dy, dx) + angleOffset;
+        this.x += -Math.sin(baseAngle) * laneOffset;
+        this.y += Math.cos(baseAngle) * laneOffset;
+        this.vx = Math.cos(baseAngle) * this.speed;
+        this.vy = Math.sin(baseAngle) * this.speed;
+      }
+
+      redirectTo(target) {
+        const dx = target.x - this.x;
+        const dy = target.y - this.y;
+        const distance = Math.hypot(dx, dy) || 1;
+        this.vx = dx / distance * this.speed;
+        this.vy = dy / distance * this.speed;
       }
 
       update(dt) {
@@ -404,6 +517,74 @@
       }
     }
 
+    class Chest {
+      constructor(x, y) {
+        this.x = clamp(x, 35, WIDTH - 35);
+        this.y = clamp(y, 35, HEIGHT - 35);
+        this.radius = 25;
+        this.pulse = Math.random() * Math.PI * 2;
+      }
+
+      update(dt) {
+        this.pulse += dt * 3;
+      }
+
+      draw() {
+        const glow = 8 + Math.sin(this.pulse) * 3;
+        ctx.save();
+        ctx.translate(this.x, this.y);
+        ctx.shadowColor = "#ffd34d";
+        ctx.shadowBlur = glow;
+        ctx.fillStyle = "#82501e";
+        ctx.strokeStyle = "#f6c445";
+        ctx.lineWidth = 4;
+        ctx.fillRect(-24, -15, 48, 34);
+        ctx.strokeRect(-24, -15, 48, 34);
+        ctx.fillStyle = "#bd7a29";
+        ctx.fillRect(-24, -15, 48, 13);
+        ctx.strokeRect(-24, -15, 48, 13);
+        ctx.fillStyle = "#ffe071";
+        ctx.fillRect(-5, -4, 10, 14);
+        ctx.restore();
+      }
+    }
+
+    class BloodParticle {
+      constructor(x, y, color = "#b51f2e") {
+        const angle = Math.random() * Math.PI * 2;
+        const speed = 45 + Math.random() * 150;
+        this.x = x;
+        this.y = y;
+        this.vx = Math.cos(angle) * speed;
+        this.vy = Math.sin(angle) * speed;
+        this.radius = 2 + Math.random() * 4;
+        this.life = 0.35 + Math.random() * 0.35;
+        this.maxLife = this.life;
+        this.color = color;
+      }
+
+      update(dt) {
+        this.life -= dt;
+        this.x += this.vx * dt;
+        this.y += this.vy * dt;
+        this.vx *= 0.94;
+        this.vy = this.vy * 0.94 + 90 * dt;
+      }
+
+      draw() {
+        ctx.globalAlpha = Math.max(0, this.life / this.maxLife);
+        ctx.fillStyle = this.color;
+        ctx.beginPath();
+        ctx.arc(this.x, this.y, this.radius, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.globalAlpha = 1;
+      }
+    }
+
+    function spawnBlood(x, y, amount, color) {
+      for (let i = 0; i < amount; i++) bloodParticles.push(new BloodParticle(x, y, color));
+    }
+
     function clamp(value, min, max) {
       return Math.max(min, Math.min(max, value));
     }
@@ -412,10 +593,17 @@
       player = new Player();
       zombies = [];
       stars = [];
+      chests = [];
+      bloodParticles = [];
+      upgradeChoices = [];
+      upgradeSource = "score";
+      upgradeMultiplier = 1;
+      nextUpgradeScore = 10;
+      pendingScoreUpgrade = false;
       spawnTimer = 0;
       survivalTime = 0;
       killCount = 0;
-      state = "playing";
+      setState("playing");
 
       for (let i = 0; i < 5; i++) {
         spawnZombie();
@@ -444,6 +632,111 @@
       zombies.push(new Zombie(x, y));
     }
 
+    function chooseUpgradeOptions() {
+      const available = [...UPGRADE_POOL];
+      const choices = [];
+      while (choices.length < 3 && available.length) {
+        const totalWeight = available.reduce((sum, item) => sum + upgradeWeight(item), 0);
+        let roll = Math.random() * totalWeight;
+        let selectedIndex = 0;
+        for (let i = 0; i < available.length; i++) {
+          roll -= upgradeWeight(available[i]);
+          if (roll <= 0) {
+            selectedIndex = i;
+            break;
+          }
+        }
+        choices.push(available.splice(selectedIndex, 1)[0]);
+      }
+      return choices;
+    }
+
+    function upgradeWeight(upgrade) {
+      if (upgrade.rarity === "Common") return 8;
+      if (upgrade.rarity === "Rare") return 2;
+      return 0.5;
+    }
+
+    function openUpgrade(source = "score") {
+      upgradeSource = source;
+      upgradeMultiplier = source === "chest" ? 2 : 1;
+      upgradeChoices = chooseUpgradeOptions();
+      setState("upgrade");
+    }
+
+    function advanceUpgradeMilestone() {
+      if (nextUpgradeScore === 10) nextUpgradeScore = 25;
+      else if (nextUpgradeScore === 25) nextUpgradeScore = 50;
+      else nextUpgradeScore *= 2;
+    }
+
+    function upgradeDescription(upgrade, multiplier = upgradeMultiplier) {
+      const amount = upgrade.value * multiplier;
+      if (upgrade.id === "damage") return `+${formatNumber(amount)} star damage`;
+      if (upgrade.id === "attackSpeed") return `${amount}% faster recharge`;
+      if (upgrade.id === "projectileSpeed") return `+${amount} projectile speed`;
+      if (upgrade.id === "speed") return `+${amount} movement speed`;
+      if (upgrade.id === "maxHealth") return `+${amount} maximum health`;
+      if (upgrade.id === "healthRegeneration") return `+${formatNumber(amount)} health per second`;
+      if (upgrade.id === "lifeSteal") return `+${formatNumber(amount)} health per zombie`;
+      if (upgrade.id === "pierce") return `+${amount} enemies pierced`;
+      if (upgrade.id === "burst") return `+${amount} stored star charges`;
+      if (upgrade.id === "moreProjectiles") return `+${amount} simultaneous projectiles`;
+      return `+${amount} ricochets`;
+    }
+
+    function applyUpgrade(upgrade) {
+      if (!upgrade || state !== "upgrade") return;
+      const amount = upgrade.value * upgradeMultiplier;
+      if (upgrade.id === "damage") player.damage += amount;
+      if (upgrade.id === "attackSpeed") player.attackCooldown = Math.max(0.12, player.attackCooldown * (1 - amount / 100));
+      if (upgrade.id === "projectileSpeed") player.projectileSpeed += amount;
+      if (upgrade.id === "speed") player.speed += amount;
+      if (upgrade.id === "maxHealth") {
+        player.maxHealth += amount;
+        player.health += amount;
+      }
+      if (upgrade.id === "healthRegeneration") player.healthRegeneration += amount;
+      if (upgrade.id === "lifeSteal") player.lifeSteal += amount;
+      if (upgrade.id === "pierce") player.pierce += amount;
+      if (upgrade.id === "burst") {
+        player.burst += amount;
+        player.attackCharges += amount;
+      }
+      if (upgrade.id === "moreProjectiles") player.moreProjectiles += amount;
+      if (upgrade.id === "ricochet") player.ricochet += amount;
+      setState("playing");
+    }
+
+    function defeatZombie(zombie) {
+      if (zombie.dead) return;
+      zombie.dead = true;
+      killCount += 1;
+      player.health = Math.min(player.maxHealth, player.health + player.lifeSteal);
+      spawnBlood(zombie.x, zombie.y, 13, "#8f1722");
+      if (Math.random() < CHEST_DROP_CHANCE) {
+        chests.push(new Chest(zombie.x, zombie.y));
+      }
+      if (killCount >= nextUpgradeScore) {
+        pendingScoreUpgrade = true;
+        advanceUpgradeMilestone();
+      }
+    }
+
+    function findRicochetTarget(star, sourceZombie) {
+      let closest = null;
+      let closestDistance = 250;
+      for (const zombie of zombies) {
+        if (zombie.dead || zombie === sourceZombie || star.hitZombieIds.has(zombie.id)) continue;
+        const distance = Math.hypot(zombie.x - star.x, zombie.y - star.y);
+        if (distance < closestDistance) {
+          closest = zombie;
+          closestDistance = distance;
+        }
+      }
+      return closest;
+    }
+
     function getMousePosition(event) {
       const rect = canvas.getBoundingClientRect();
       return {
@@ -457,6 +750,7 @@
 
       survivalTime += dt;
       spawnTimer += dt;
+      shakeTime = Math.max(0, shakeTime - dt);
 
       const spawnDelay = Math.max(0.55, 1.8 - survivalTime * 0.015);
       while (spawnTimer >= spawnDelay) {
@@ -465,6 +759,21 @@
       }
 
       player.update(dt);
+      continueHeldAttack();
+
+      for (const particle of bloodParticles) particle.update(dt);
+      bloodParticles = bloodParticles.filter(particle => particle.life > 0);
+
+      for (const chest of chests) chest.update(dt);
+
+      const collectedChest = chests.find(chest =>
+        Math.hypot(chest.x - player.x, chest.y - player.y) < chest.radius + player.radius
+      );
+      if (collectedChest) {
+        chests = chests.filter(chest => chest !== collectedChest);
+        openUpgrade("chest");
+        return;
+      }
 
       for (const star of stars) {
         star.update(dt);
@@ -474,8 +783,11 @@
         zombie.update(dt, player);
 
         const touchingPlayer = Math.hypot(zombie.x - player.x, zombie.y - player.y) < zombie.radius + player.radius;
-        if (touchingPlayer) {
-          player.health -= 32 * dt;
+        if (touchingPlayer && zombie.attackTimer <= 0) {
+          player.health -= zombie.attackDamage;
+          zombie.attackTimer = zombie.attackCooldown;
+          spawnBlood(player.x, player.y, 7, "#c73535");
+          if (settings.screenShake) shakeTime = 0.045;
         }
       }
 
@@ -483,15 +795,25 @@
         if (!star.alive) continue;
 
         for (const zombie of zombies) {
-          if (zombie.health < 0) continue;
+          if (zombie.dead || star.hitZombieIds.has(zombie.id)) continue;
 
           const hit = Math.hypot(star.x - zombie.x, star.y - zombie.y) < star.radius + zombie.radius;
           if (hit) {
             zombie.health -= star.damage;
-            star.alive = false;
+            star.hitZombieIds.add(zombie.id);
+            spawnBlood(star.x, star.y, 6, "#8f1722");
+            if (settings.screenShake) shakeTime = 0.04;
 
-            if (zombie.health < 0) {
-              killCount += 1;
+            if (zombie.health <= 0) defeatZombie(zombie);
+
+            const ricochetTarget = star.ricochetsLeft > 0 ? findRicochetTarget(star, zombie) : null;
+            if (ricochetTarget) {
+              star.ricochetsLeft -= 1;
+              star.redirectTo(ricochetTarget);
+            } else if (star.piercesLeft > 0) {
+              star.piercesLeft -= 1;
+            } else {
+              star.alive = false;
             }
 
             break;
@@ -500,12 +822,18 @@
       }
 
       stars = stars.filter(star => star.alive);
-      zombies = zombies.filter(zombie => zombie.health >= 0);
+      zombies = zombies.filter(zombie => !zombie.dead);
 
-      if (player.health < 0) {
+      if (player.health <= 0) {
         player.health = 0;
         saveHighScore();
-        state = "gameover";
+        setState("gameover");
+        return;
+      }
+
+      if (pendingScoreUpgrade) {
+        pendingScoreUpgrade = false;
+        openUpgrade("score");
       }
     }
 
@@ -569,39 +897,260 @@
 
       ctx.fillStyle = "#f4f0dc";
       ctx.font = "20px Arial";
+      ctx.fillText(`${formatNumber(player.health)} / ${formatNumber(player.maxHealth)}`, 308, 74);
       ctx.fillText(`Zombies defeated: ${killCount}`, WIDTH - 240, 40);
       ctx.fillText(`Time: ${Math.floor(survivalTime)}s`, WIDTH - 240, 68);
-      ctx.fillText(`Best: ${highScore}`, WIDTH - 240, 96);
+      ctx.fillText(`Next upgrade: ${nextUpgradeScore}`, WIDTH - 240, 96);
+
+      ctx.fillStyle = "rgba(8, 8, 8, 0.62)";
+      ctx.fillRect(hudPauseButton.x, hudPauseButton.y, hudPauseButton.width, hudPauseButton.height);
+      ctx.strokeStyle = "#8b8777";
+      ctx.strokeRect(hudPauseButton.x, hudPauseButton.y, hudPauseButton.width, hudPauseButton.height);
+      ctx.fillStyle = "#f4f0dc";
+      ctx.textAlign = "center";
+      ctx.font = "bold 17px Arial";
+      ctx.fillText("Ⅱ  PAUSE", WIDTH / 2, 48);
+      ctx.textAlign = "left";
+
+      const maxCharges = 1 + player.burst;
+      const rechargePercent = player.attackCharges < maxCharges
+        ? player.rechargeTimer / player.attackCooldown
+        : 1;
+      ctx.fillStyle = "rgba(8, 8, 8, 0.55)";
+      ctx.fillRect(22, HEIGHT - 68, 238, 45);
+      ctx.fillStyle = "#f4f0dc";
+      ctx.font = "18px Arial";
+      ctx.fillText(`Stars ready: ${player.attackCharges}/${maxCharges}`, 36, HEIGHT - 39);
+      ctx.fillStyle = "#d73535";
+      ctx.fillRect(36, HEIGHT - 31, 205 * clamp(rechargePercent, 0, 1), 5);
     }
 
-    function drawStartScreen() {
+    function formatNumber(value) {
+      return Number(value.toFixed(2)).toString();
+    }
+
+    function pointInRect(point, rect) {
+      return point.x >= rect.x && point.x <= rect.x + rect.width &&
+        point.y >= rect.y && point.y <= rect.y + rect.height;
+    }
+
+    function drawMenuButton(label, x, y, width, height, selected = false) {
+      ctx.fillStyle = selected ? "#c92f37" : "rgba(19, 19, 17, 0.88)";
+      ctx.strokeStyle = selected ? "#ffe078" : "#8b8777";
+      ctx.lineWidth = selected ? 4 : 2;
+      ctx.fillRect(x, y, width, height);
+      ctx.strokeRect(x, y, width, height);
+      ctx.textAlign = "center";
+      ctx.fillStyle = "#fff8e6";
+      ctx.font = "bold 30px Arial";
+      ctx.fillText(label, x + width / 2, y + height / 2 + 11);
+      return { x, y, width, height };
+    }
+
+    function drawMainMenu() {
       drawBackground();
 
-      ctx.fillStyle = "rgba(0, 0, 0, 0.62)";
+      ctx.fillStyle = "rgba(0, 0, 0, 0.66)";
       ctx.fillRect(0, 0, WIDTH, HEIGHT);
 
-      drawNinjaLogo(WIDTH / 2, 235);
+      drawNinjaLogo(WIDTH / 2, 155);
 
       ctx.textAlign = "center";
       ctx.fillStyle = "#f4f0dc";
-      ctx.font = "64px Arial";
-      ctx.fillText("Ninja Head Survival", WIDTH / 2, 350);
-
-      ctx.font = "28px Arial";
-      ctx.fillText("Move with W A S D, arrow keys, or the joystick", WIDTH / 2, 415);
-      ctx.fillText("Click or tap the arena to aim and throw", WIDTH / 2, 458);
-      ctx.font = "22px Arial";
-      ctx.fillText(`Personal best: ${highScore} zombies defeated`, WIDTH / 2, 498);
-      ctx.font = "19px Arial";
-      ctx.fillText("Touch tip: press ATTACK to target the nearest zombie", WIDTH / 2, 527);
-
+      ctx.font = "bold 66px Arial";
+      ctx.fillText("NINJA HEAD SURVIVAL", WIDTH / 2, 275);
       ctx.fillStyle = "#d73535";
-      ctx.font = "34px Arial";
-      ctx.fillText("Press SPACE or tap to start", WIDTH / 2, 573);
+      ctx.font = "22px Arial";
+      ctx.fillText("SURVIVE  •  UPGRADE  •  MASTER THE SHURIKEN", WIDTH / 2, 313);
+
+      menuButtons.length = 0;
+      const labels = ["PLAY", "SETTINGS", "QUIT"];
+      for (let i = 0; i < labels.length; i++) {
+        menuButtons.push(drawMenuButton(labels[i], WIDTH / 2 - 170, 365 + i * 92, 340, 66, menuSelection === i));
+      }
+
+      ctx.fillStyle = "#d8d4c3";
+      ctx.font = "20px Arial";
+      ctx.fillText(`Personal best: ${highScore} zombies`, WIDTH / 2, 678);
+      ctx.font = "17px Arial";
+      ctx.fillText("Use ↑ ↓ and Enter, or click an option", WIDTH / 2, 713);
       ctx.fillStyle = "#b8b5a7";
-      ctx.font = "18px Arial";
+      ctx.font = "16px Arial";
       ctx.fillText(`Version ${APP_VERSION}`, WIDTH / 2, 755);
       ctx.textAlign = "left";
+    }
+
+    function drawSettingsScreen() {
+      drawBackground();
+      ctx.fillStyle = "rgba(0, 0, 0, 0.72)";
+      ctx.fillRect(0, 0, WIDTH, HEIGHT);
+      ctx.textAlign = "center";
+      ctx.fillStyle = "#f4f0dc";
+      ctx.font = "bold 58px Arial";
+      ctx.fillText("SETTINGS", WIDTH / 2, 150);
+
+      menuButtons.length = 0;
+      const options = [
+        `SCREEN SHAKE: ${settings.screenShake ? "ON" : "OFF"}`,
+        "BACK"
+      ];
+      for (let i = 0; i < options.length; i++) {
+        menuButtons.push(drawMenuButton(options[i], WIDTH / 2 - 230, 280 + i * 115, 460, 72, settingsSelection === i));
+      }
+      ctx.fillStyle = "#b8b5a7";
+      ctx.font = "19px Arial";
+      ctx.fillText("Screen Shake gives attacks a little extra impact.", WIDTH / 2, 570);
+      ctx.fillText("Press Escape to return", WIDTH / 2, 710);
+      ctx.textAlign = "left";
+    }
+
+    function drawStatCell(label, value, x, y, width) {
+      ctx.fillStyle = "rgba(35, 34, 29, 0.96)";
+      ctx.strokeStyle = "#5d594b";
+      ctx.lineWidth = 2;
+      ctx.fillRect(x, y, width, 54);
+      ctx.strokeRect(x, y, width, 54);
+      ctx.textAlign = "left";
+      ctx.fillStyle = "#aaa695";
+      ctx.font = "16px Arial";
+      ctx.fillText(label.toUpperCase(), x + 15, y + 22);
+      ctx.textAlign = "right";
+      ctx.fillStyle = "#fff4d5";
+      ctx.font = "bold 21px Arial";
+      ctx.fillText(value, x + width - 15, y + 35);
+    }
+
+    function drawPauseScreen() {
+      ctx.fillStyle = "rgba(5, 5, 4, 0.84)";
+      ctx.fillRect(0, 0, WIDTH, HEIGHT);
+      ctx.textAlign = "center";
+      ctx.fillStyle = "#f4f0dc";
+      ctx.font = "bold 52px Arial";
+      ctx.fillText("GAME PAUSED", WIDTH / 2, 92);
+      ctx.fillStyle = "#c92f37";
+      ctx.font = "20px Arial";
+      ctx.fillText(`SCORE ${killCount}  •  NEXT UPGRADE ${nextUpgradeScore}`, WIDTH / 2, 128);
+
+      const stats = [
+        ["Damage", formatNumber(player.damage)],
+        ["Attack cooldown", `${player.attackCooldown.toFixed(2)}s`],
+        ["Projectile speed", formatNumber(player.projectileSpeed)],
+        ["Movement speed", formatNumber(player.speed)],
+        ["Max health", formatNumber(player.maxHealth)],
+        ["Health regeneration", `${formatNumber(player.healthRegeneration)}/s`],
+        ["Life steal", `${formatNumber(player.lifeSteal)}/kill`],
+        ["Pierce", formatNumber(player.pierce)],
+        ["Burst capacity", formatNumber(1 + player.burst)],
+        ["Projectiles", formatNumber(1 + player.moreProjectiles)],
+        ["Ricochet", formatNumber(player.ricochet)]
+      ];
+      const cellWidth = 310;
+      for (let i = 0; i < stats.length; i++) {
+        const column = i % 2;
+        const row = Math.floor(i / 2);
+        drawStatCell(stats[i][0], stats[i][1], 95 + column * 330, 175 + row * 66, cellWidth);
+      }
+
+      pauseButtons.length = 0;
+      const labels = ["RESUME", "SETTINGS", "MAIN MENU"];
+      for (let i = 0; i < labels.length; i++) {
+        pauseButtons.push(drawMenuButton(labels[i], 810, 245 + i * 105, 300, 70, pauseSelection === i));
+      }
+      ctx.fillStyle = "#aaa695";
+      ctx.font = "17px Arial";
+      ctx.fillText("Press Escape to resume", 960, 600);
+      ctx.textAlign = "left";
+    }
+
+    function drawQuitScreen() {
+      drawBackground();
+      ctx.fillStyle = "rgba(0, 0, 0, 0.78)";
+      ctx.fillRect(0, 0, WIDTH, HEIGHT);
+      drawNinjaLogo(WIDTH / 2, 245);
+      ctx.textAlign = "center";
+      ctx.fillStyle = "#f4f0dc";
+      ctx.font = "bold 58px Arial";
+      ctx.fillText("THANKS FOR PLAYING", WIDTH / 2, 390);
+      ctx.fillStyle = "#b8b5a7";
+      ctx.font = "24px Arial";
+      ctx.fillText("You may now close this tab or app.", WIDTH / 2, 445);
+      menuButtons.length = 0;
+      menuButtons.push(drawMenuButton("RETURN TO MENU", WIDTH / 2 - 190, 515, 380, 70, true));
+      ctx.textAlign = "left";
+    }
+
+    function drawUpgradeScreen() {
+      ctx.fillStyle = "rgba(5, 5, 4, 0.83)";
+      ctx.fillRect(0, 0, WIDTH, HEIGHT);
+      ctx.textAlign = "center";
+      ctx.fillStyle = "#ffe078";
+      ctx.font = "bold 52px Arial";
+      ctx.fillText(upgradeSource === "chest" ? "CHEST UPGRADE ×2" : "SCORE UPGRADE", WIDTH / 2, 118);
+      ctx.fillStyle = "#f4f0dc";
+      ctx.font = "23px Arial";
+      ctx.fillText(
+        upgradeSource === "chest"
+          ? "Lucky drop! Every choice has double its normal effect."
+          : `Milestone reached! Choose one upgrade at score ${killCount}.`,
+        WIDTH / 2,
+        158
+      );
+
+      upgradeCards.length = 0;
+      const cardWidth = 315;
+      const gap = 35;
+      const startX = (WIDTH - cardWidth * 3 - gap * 2) / 2;
+      for (let i = 0; i < upgradeChoices.length; i++) {
+        const upgrade = upgradeChoices[i];
+        const rarityColor = upgrade.rarity === "Mythic"
+          ? "#ff334f"
+          : upgrade.rarity === "Rare" ? "#b873ff" : "#d8ad42";
+        const x = startX + i * (cardWidth + gap);
+        const y = 225;
+        const height = 385;
+        ctx.fillStyle = "#24231e";
+        ctx.strokeStyle = rarityColor;
+        ctx.lineWidth = 4;
+        ctx.fillRect(x, y, cardWidth, height);
+        ctx.strokeRect(x, y, cardWidth, height);
+        ctx.fillStyle = "#c92f37";
+        ctx.beginPath();
+        ctx.arc(x + cardWidth / 2, y + 100, 58, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = "#fff8e6";
+        ctx.font = "bold 20px Arial";
+        ctx.fillText(upgrade.icon, x + cardWidth / 2, y + 108);
+        ctx.fillStyle = rarityColor;
+        ctx.font = "bold 17px Arial";
+        ctx.fillText(upgrade.rarity.toUpperCase(), x + cardWidth / 2, y + 175);
+        ctx.fillStyle = "#fff8e6";
+        ctx.font = "bold 27px Arial";
+        ctx.fillText(upgrade.name, x + cardWidth / 2, y + 215);
+        ctx.fillStyle = "#d8d4c3";
+        ctx.font = "20px Arial";
+        wrapText(upgradeDescription(upgrade), x + cardWidth / 2, y + 265, cardWidth - 44, 28);
+        ctx.fillStyle = "#ffe078";
+        ctx.font = "bold 22px Arial";
+        ctx.fillText(`SELECT [${i + 1}]`, x + cardWidth / 2, y + 350);
+        upgradeCards.push({ x, y, width: cardWidth, height, upgrade });
+      }
+      ctx.textAlign = "left";
+    }
+
+    function wrapText(text, x, y, maxWidth, lineHeight) {
+      const words = text.split(" ");
+      let line = "";
+      for (const word of words) {
+        const test = line ? `${line} ${word}` : word;
+        if (ctx.measureText(test).width > maxWidth && line) {
+          ctx.fillText(line, x, y);
+          line = word;
+          y += lineHeight;
+        } else {
+          line = test;
+        }
+      }
+      ctx.fillText(line, x, y);
     }
 
     function drawGameOverScreen() {
@@ -628,7 +1177,10 @@
 
       ctx.fillStyle = "#d73535";
       ctx.font = "32px Arial";
-      ctx.fillText("Press SPACE or tap to play again", WIDTH / 2, 535);
+      ctx.fillText("Press SPACE to play again", WIDTH / 2, 535);
+      ctx.fillStyle = "#b8b5a7";
+      ctx.font = "22px Arial";
+      ctx.fillText("Press Escape or tap to return to the menu", WIDTH / 2, 580);
       ctx.textAlign = "left";
     }
 
@@ -666,8 +1218,18 @@
     }
 
     function draw() {
-      if (state === "start") {
-        drawStartScreen();
+      if (state === "menu") {
+        drawMainMenu();
+        return;
+      }
+
+      if (state === "settings") {
+        drawSettingsScreen();
+        return;
+      }
+
+      if (state === "quit") {
+        drawQuitScreen();
         return;
       }
 
@@ -676,10 +1238,23 @@
         return;
       }
 
+      ctx.save();
+      if (shakeTime > 0) {
+        ctx.translate((Math.random() - 0.5) * 5, (Math.random() - 0.5) * 5);
+      }
+
       drawBackground();
+
+      for (const particle of bloodParticles) {
+        particle.draw();
+      }
 
       for (const star of stars) {
         star.draw();
+      }
+
+      for (const chest of chests) {
+        chest.draw();
       }
 
       for (const zombie of zombies) {
@@ -688,6 +1263,10 @@
 
       player.draw();
       drawHud();
+      ctx.restore();
+
+      if (state === "upgrade") drawUpgradeScreen();
+      if (state === "paused") drawPauseScreen();
     }
 
     function gameLoop(timestamp) {
@@ -700,15 +1279,90 @@
       requestAnimationFrame(gameLoop);
     }
 
+    function activateMainMenu(index) {
+      if (index === 0) startGame();
+      if (index === 1) {
+        settingsSelection = 0;
+        settingsReturnState = "menu";
+        setState("settings");
+      }
+      if (index === 2) setState("quit");
+    }
+
+    function activateSetting(index) {
+      if (index === 0) settings.screenShake = !settings.screenShake;
+      if (index === 1) {
+        setState(settingsReturnState);
+        return;
+      }
+      saveSettings();
+    }
+
+    function activatePauseSelection(index) {
+      if (index === 0) setState("playing");
+      if (index === 1) {
+        settingsSelection = 0;
+        settingsReturnState = "paused";
+        setState("settings");
+      }
+      if (index === 2) {
+        saveHighScore();
+        setState("menu");
+      }
+    }
+
     window.addEventListener("keydown", event => {
       const key = event.key.toLowerCase();
       keys[key] = true;
 
-      if (event.code === "Space") {
+      if (state === "upgrade" && ["1", "2", "3"].includes(event.key)) {
+        applyUpgrade(upgradeChoices[Number(event.key) - 1]);
+        return;
+      }
+
+      if (state === "menu" && (event.key === "ArrowUp" || event.key === "ArrowDown")) {
         event.preventDefault();
-        if (state === "start" || state === "gameover") {
-          startGame();
+        menuSelection = (menuSelection + (event.key === "ArrowDown" ? 1 : 2)) % 3;
+        return;
+      }
+
+      if (state === "settings" && (event.key === "ArrowUp" || event.key === "ArrowDown")) {
+        event.preventDefault();
+        settingsSelection = (settingsSelection + (event.key === "ArrowDown" ? 1 : 1)) % 2;
+        return;
+      }
+
+      if (state === "paused" && (event.key === "ArrowUp" || event.key === "ArrowDown")) {
+        event.preventDefault();
+        pauseSelection = (pauseSelection + (event.key === "ArrowDown" ? 1 : 2)) % 3;
+        return;
+      }
+
+      if (event.key === "Enter") {
+        if (state === "menu") activateMainMenu(menuSelection);
+        else if (state === "settings") activateSetting(settingsSelection);
+        else if (state === "paused") activatePauseSelection(pauseSelection);
+        else if (state === "quit") setState("menu");
+        return;
+      }
+
+      if (event.key === "Escape" || key === "p") {
+        if (state === "playing") {
+          pauseSelection = 0;
+          setState("paused");
+        } else if (state === "paused") {
+          setState("playing");
+        } else if (state === "settings") {
+          setState(settingsReturnState);
+        } else if (state === "quit" || state === "gameover") {
+          setState("menu");
         }
+        return;
+      }
+
+      if (event.code === "Space" && state === "gameover") {
+        event.preventDefault();
+        startGame();
       }
     });
 
@@ -717,8 +1371,41 @@
     });
 
     function throwStarAt(position) {
+      if (state !== "playing" || player.attackCharges <= 0) return;
+      player.attackCharges -= 1;
+      if (player.attackCharges === 0) player.rechargeTimer = 0;
+
+      const projectileCount = 1 + player.moreProjectiles;
+      const spacing = 20;
+      for (let i = 0; i < projectileCount; i++) {
+        const lane = (i - (projectileCount - 1) / 2) * spacing;
+        stars.push(new ThrowingStar(player.x, player.y, position.x, position.y, 0, lane));
+      }
+    }
+
+    function startHeldAttack(position, pointerId, autoTarget = false) {
       if (state !== "playing") return;
-      stars.push(new ThrowingStar(player.x, player.y, position.x, position.y));
+      heldAttack.active = true;
+      heldAttack.pointerId = pointerId;
+      heldAttack.autoTarget = autoTarget;
+      heldAttack.x = position?.x ?? 0;
+      heldAttack.y = position?.y ?? 0;
+      continueHeldAttack();
+    }
+
+    function continueHeldAttack() {
+      if (!heldAttack.active || state !== "playing") return;
+      const target = heldAttack.autoTarget
+        ? getNearestZombiePosition()
+        : { x: heldAttack.x, y: heldAttack.y };
+      throwStarAt(target);
+    }
+
+    function stopHeldAttack(pointerId = null) {
+      if (pointerId !== null && heldAttack.pointerId !== pointerId) return;
+      heldAttack.active = false;
+      heldAttack.pointerId = null;
+      heldAttack.autoTarget = false;
     }
 
     function getNearestZombiePosition() {
@@ -737,14 +1424,70 @@
 
     canvas.addEventListener("pointerdown", event => {
       if (event.pointerType === "mouse" && event.button !== 0) return;
-      if (state === "start" || state === "gameover") {
-        startGame();
+      const point = getMousePosition(event);
+
+      if (state === "menu") {
+        const index = menuButtons.findIndex(button => pointInRect(point, button));
+        if (index >= 0) {
+          menuSelection = index;
+          activateMainMenu(index);
+        }
         return;
       }
+
+      if (state === "settings") {
+        const index = menuButtons.findIndex(button => pointInRect(point, button));
+        if (index >= 0) {
+          settingsSelection = index;
+          activateSetting(index);
+        }
+        return;
+      }
+
+      if (state === "paused") {
+        const index = pauseButtons.findIndex(button => pointInRect(point, button));
+        if (index >= 0) {
+          pauseSelection = index;
+          activatePauseSelection(index);
+        }
+        return;
+      }
+
+      if (state === "quit") {
+        if (menuButtons.some(button => pointInRect(point, button))) setState("menu");
+        return;
+      }
+
+      if (state === "upgrade") {
+        const card = upgradeCards.find(item => pointInRect(point, item));
+        if (card) applyUpgrade(card.upgrade);
+        return;
+      }
+
+      if (state === "gameover") {
+        setState("menu");
+        return;
+      }
+
       if (event.target.closest && event.target.closest(".touch-controls")) return;
-      const mouse = getMousePosition(event);
-      throwStarAt(mouse);
+      if (pointInRect(point, hudPauseButton)) {
+        pauseSelection = 0;
+        setState("paused");
+        return;
+      }
+      canvas.setPointerCapture(event.pointerId);
+      startHeldAttack(point, event.pointerId);
     });
+
+    canvas.addEventListener("pointermove", event => {
+      if (heldAttack.active && !heldAttack.autoTarget && heldAttack.pointerId === event.pointerId) {
+        const point = getMousePosition(event);
+        heldAttack.x = point.x;
+        heldAttack.y = point.y;
+      }
+    });
+    canvas.addEventListener("pointerup", event => stopHeldAttack(event.pointerId));
+    canvas.addEventListener("pointercancel", event => stopHeldAttack(event.pointerId));
 
     let joystickPointer = null;
     function updateJoystick(event) {
@@ -786,12 +1529,11 @@
     joystick.addEventListener("pointercancel", resetJoystick);
     attackButton.addEventListener("pointerdown", event => {
       event.preventDefault();
-      if (state === "start" || state === "gameover") {
-        startGame();
-      } else {
-        throwStarAt(getNearestZombiePosition());
-      }
+      attackButton.setPointerCapture(event.pointerId);
+      startHeldAttack(getNearestZombiePosition(), event.pointerId, true);
     });
+    attackButton.addEventListener("pointerup", event => stopHeldAttack(event.pointerId));
+    attackButton.addEventListener("pointercancel", event => stopHeldAttack(event.pointerId));
 
     // Some iOS Safari versions still double-tap zoom on positioned elements,
     // even when their touch-action is none. Game input is handled on pointerdown,
@@ -814,7 +1556,8 @@
       window.addEventListener("load", () => navigator.serviceWorker.register("./sw.js").catch(() => {}));
     }
 
-    drawStartScreen();
+    setState("menu");
+    drawMainMenu();
     requestAnimationFrame(gameLoop);
   </script>
 </body>
