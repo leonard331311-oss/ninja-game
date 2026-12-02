@@ -147,10 +147,13 @@
 
   <script>
     // Update this single value for each release, following MAJOR.MINOR.PATCH.
-    const APP_VERSION = "1.3.0";
+    const APP_VERSION = "1.4.0";
     const HIGH_SCORE_KEY = "ninja-head-survival-high-score";
     const SETTINGS_KEY = "ninja-head-survival-settings";
     const CHEST_DROP_CHANCE = 0.01;
+    const FLESH_DROP_CHANCE = 0.05;
+    const SCORE_UPGRADE_MILESTONES = [10, 20, 30, 50, 75, 100, 150, 200, 300, 400, 500];
+    const BURST_LAUNCH_DELAY = 0.045;
     const canvas = document.getElementById("gameCanvas");
     const ctx = canvas.getContext("2d");
     const gameShell = document.querySelector(".game-shell");
@@ -167,10 +170,13 @@
     let zombies = [];
     let stars = [];
     let chests = [];
+    let consumables = [];
     let bloodParticles = [];
+    let effectParticles = [];
     let upgradeChoices = [];
     let upgradeSource = "score";
     let upgradeMultiplier = 1;
+    let upgradeLuckTier = "normal";
     let nextUpgradeScore = 10;
     let pendingScoreUpgrade = false;
     let menuSelection = 0;
@@ -193,17 +199,21 @@
     const heldAttack = { active: false, pointerId: null, autoTarget: false, x: 0, y: 0 };
 
     const UPGRADE_POOL = [
-      { id: "damage", name: "Damage", icon: "DMG", rarity: "Common", value: 0.5 },
+      { id: "damage", name: "Damage", icon: "DMG", rarity: "Common", value: 1 },
       { id: "attackSpeed", name: "Attack Speed", icon: "ATK", rarity: "Common", value: 5 },
       { id: "projectileSpeed", name: "Projectile Speed", icon: "FAST", rarity: "Common", value: 80 },
-      { id: "speed", name: "Movement Speed", icon: "MOVE", rarity: "Common", value: 15 },
+      { id: "speed", name: "Movement Speed", icon: "MOVE", rarity: "Common", value: 22.5 },
       { id: "maxHealth", name: "Max Health", icon: "HP", rarity: "Common", value: 4 },
       { id: "healthRegeneration", name: "Health Regeneration", icon: "REGEN", rarity: "Common", value: 0.05 },
       { id: "lifeSteal", name: "Life Steal", icon: "LIFE", rarity: "Rare", value: 0.1 },
       { id: "pierce", name: "Pierce", icon: "PIERCE", rarity: "Rare", value: 1 },
       { id: "burst", name: "Burst", icon: "BURST", rarity: "Rare", value: 1 },
       { id: "moreProjectiles", name: "More Projectiles", icon: "+STAR", rarity: "Mythic", value: 1 },
-      { id: "ricochet", name: "Ricochet", icon: "BOUNCE", rarity: "Mythic", value: 1 }
+      { id: "ricochet", name: "Ricochet", icon: "BOUNCE", rarity: "Mythic", value: 1 },
+      { id: "slowness", name: "Slowness", icon: "ICE", rarity: "Mythic", value: 0.1 },
+      { id: "poison", name: "Poison", icon: "TOXIN", rarity: "Mythic", value: 0.1 },
+      { id: "burning", name: "Burning", icon: "FIRE", rarity: "Mythic", value: 0.15 },
+      { id: "weakness", name: "Weakness", icon: "WEAK", rarity: "Mythic", value: 0.1 }
     ];
 
     function loadHighScore() {
@@ -226,7 +236,7 @@
     }
 
     function loadSettings() {
-      const defaults = { screenShake: true };
+      const defaults = { screenShake: true, particles: true };
       try {
         return { ...defaults, ...JSON.parse(localStorage.getItem(SETTINGS_KEY) || "{}") };
       } catch (error) {
@@ -257,7 +267,7 @@
         this.x = WIDTH / 2;
         this.y = HEIGHT / 2;
         this.radius = 28;
-        this.speed = 130;
+        this.speed = 162.5;
         this.maxHealth = 10;
         this.health = this.maxHealth;
         this.damage = 1;
@@ -269,6 +279,10 @@
         this.burst = 0;
         this.moreProjectiles = 0;
         this.ricochet = 0;
+        this.slowness = 0;
+        this.poison = 0;
+        this.burning = 0;
+        this.weakness = 1;
         this.attackCharges = 1;
         this.rechargeTimer = 0;
       }
@@ -304,9 +318,11 @@
         const maxCharges = 1 + this.burst;
         if (this.attackCharges < maxCharges) {
           this.rechargeTimer += dt;
-          while (this.rechargeTimer >= this.attackCooldown && this.attackCharges < maxCharges) {
-            this.rechargeTimer -= this.attackCooldown;
+          let rechargeDuration = this.attackCharges === 0 ? this.attackCooldown : this.attackCooldown * 0.5;
+          while (this.rechargeTimer >= rechargeDuration && this.attackCharges < maxCharges) {
+            this.rechargeTimer -= rechargeDuration;
             this.attackCharges += 1;
+            rechargeDuration = this.attackCooldown * 0.5;
           }
         } else {
           this.rechargeTimer = 0;
@@ -372,17 +388,34 @@
         this.attackDamage = 1 + Math.floor(scoreStrength / 50) * 0.25;
         this.attackCooldown = Math.max(0.5, 1.1 - scoreStrength * 0.002);
         this.attackTimer = Math.random() * 0.25;
+        this.slownessTimer = 0;
+        this.slownessAmount = 0;
+        this.poisonTimer = 0;
+        this.poisonTickTimer = 1;
+        this.poisonDamage = 0;
+        this.burningTimer = 0;
+        this.burningTickTimer = 1;
+        this.burningDamage = 0;
+        this.combinedTimer = 0;
+        this.combinedTickTimer = 1;
+        this.combinedDamage = 0;
+        this.fireSpreadTimer = 0;
+        this.weaknessTimer = 0;
+        this.weaknessMultiplier = 1;
         this.dead = false;
       }
 
       update(dt, target) {
         this.attackTimer = Math.max(0, this.attackTimer - dt);
+        updateZombieEffects(this, dt);
+        if (this.dead) return;
         const dx = target.x - this.x;
         const dy = target.y - this.y;
         const distance = Math.hypot(dx, dy) || 1;
+        const speedMultiplier = 1 - Math.min(0.95, this.slownessAmount);
 
-        this.x += (dx / distance) * this.speed * dt;
-        this.y += (dy / distance) * this.speed * dt;
+        this.x += (dx / distance) * this.speed * speedMultiplier * dt;
+        this.y += (dy / distance) * this.speed * speedMultiplier * dt;
       }
 
       draw() {
@@ -398,6 +431,19 @@
         ctx.beginPath();
         ctx.arc(0, 0, this.radius, 0, Math.PI * 2);
         ctx.fill();
+
+        const tints = [];
+        if (this.slownessTimer > 0) tints.push("rgba(70, 155, 255, 0.28)");
+        if (this.poisonTimer > 0) tints.push("rgba(70, 215, 90, 0.25)");
+        if (this.burningTimer > 0) tints.push("rgba(255, 105, 35, 0.25)");
+        if (this.combinedTimer > 0) tints.push("rgba(55, 230, 135, 0.3)");
+        if (this.weaknessTimer > 0) tints.push("rgba(175, 85, 220, 0.25)");
+        for (const tint of tints) {
+          ctx.fillStyle = tint;
+          ctx.beginPath();
+          ctx.arc(0, 0, this.radius, 0, Math.PI * 2);
+          ctx.fill();
+        }
 
         ctx.fillStyle = "#397e30";
         ctx.beginPath();
@@ -445,7 +491,7 @@
     }
 
     class ThrowingStar {
-      constructor(x, y, targetX, targetY, angleOffset = 0, laneOffset = 0) {
+      constructor(x, y, targetX, targetY, angleOffset = 0, laneOffset = 0, launchDelay = 0) {
         this.x = x;
         this.y = y;
         this.radius = 12;
@@ -456,6 +502,7 @@
         this.hitZombieIds = new Set();
         this.rotation = 0;
         this.alive = true;
+        this.launchDelay = launchDelay;
 
         const dx = targetX - x;
         const dy = targetY - y;
@@ -476,6 +523,10 @@
       }
 
       update(dt) {
+        if (this.launchDelay > 0) {
+          this.launchDelay -= dt;
+          return;
+        }
         this.x += this.vx * dt;
         this.y += this.vy * dt;
         this.rotation += 14 * dt;
@@ -491,6 +542,7 @@
       }
 
       draw() {
+        if (this.launchDelay > 0) return;
         ctx.save();
         ctx.translate(this.x, this.y);
         ctx.rotate(this.rotation);
@@ -549,6 +601,95 @@
       }
     }
 
+    class RottenFlesh {
+      constructor(x, y) {
+        this.x = clamp(x, 24, WIDTH - 24);
+        this.y = clamp(y, 24, HEIGHT - 24);
+        this.radius = 18;
+        this.pulse = Math.random() * Math.PI * 2;
+      }
+
+      update(dt) {
+        this.pulse += dt * 4;
+      }
+
+      draw() {
+        ctx.save();
+        ctx.translate(this.x, this.y);
+        ctx.rotate(Math.sin(this.pulse) * 0.08);
+        ctx.shadowColor = "rgba(113, 170, 65, 0.75)";
+        ctx.shadowBlur = 7 + Math.sin(this.pulse) * 2;
+        ctx.fillStyle = "#71362d";
+        ctx.strokeStyle = "#a4b85e";
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.moveTo(-16, -9);
+        ctx.quadraticCurveTo(-3, -18, 12, -9);
+        ctx.quadraticCurveTo(20, 1, 10, 12);
+        ctx.quadraticCurveTo(-4, 17, -17, 7);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = "#78933f";
+        ctx.beginPath();
+        ctx.arc(-7, 1, 3, 0, Math.PI * 2);
+        ctx.arc(7, -4, 2.5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
+    }
+
+    class EffectParticle {
+      constructor(x, y, type) {
+        this.type = type;
+        this.x = x + (Math.random() - 0.5) * 34;
+        this.y = y + (Math.random() - 0.5) * 25;
+        this.vx = (Math.random() - 0.5) * 20;
+        this.vy = -18 - Math.random() * 32;
+        this.radius = 2 + Math.random() * 3;
+        this.life = 0.35 + Math.random() * 0.45;
+        this.maxLife = this.life;
+      }
+
+      update(dt) {
+        this.life -= dt;
+        this.x += this.vx * dt;
+        this.y += this.vy * dt;
+        this.vx *= 0.97;
+        if (this.type === "poison") this.vy += 70 * dt;
+      }
+
+      draw() {
+        const colors = {
+          ice: "#70c8ff",
+          poison: "#55db63",
+          fire: "#ff8534",
+          copperFire: "#42e69a",
+          weakness: "#b46cdb"
+        };
+        ctx.save();
+        ctx.globalAlpha = Math.max(0, this.life / this.maxLife);
+        ctx.fillStyle = colors[this.type] || "#fff";
+        ctx.translate(this.x, this.y);
+        if (this.type === "ice") {
+          ctx.rotate(Math.PI / 4);
+          ctx.fillRect(-this.radius, -this.radius, this.radius * 2, this.radius * 2);
+        } else if (this.type === "fire" || this.type === "copperFire") {
+          ctx.beginPath();
+          ctx.moveTo(0, -this.radius * 2.2);
+          ctx.lineTo(this.radius, this.radius);
+          ctx.lineTo(-this.radius, this.radius);
+          ctx.closePath();
+          ctx.fill();
+        } else {
+          ctx.beginPath();
+          ctx.arc(0, 0, this.type === "weakness" ? this.radius * 1.5 : this.radius, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.restore();
+      }
+    }
+
     class BloodParticle {
       constructor(x, y, color = "#b51f2e") {
         const angle = Math.random() * Math.PI * 2;
@@ -582,7 +723,13 @@
     }
 
     function spawnBlood(x, y, amount, color) {
+      if (!settings.particles) return;
       for (let i = 0; i < amount; i++) bloodParticles.push(new BloodParticle(x, y, color));
+    }
+
+    function spawnEffectParticle(zombie, type) {
+      if (!settings.particles) return;
+      effectParticles.push(new EffectParticle(zombie.x, zombie.y, type));
     }
 
     function clamp(value, min, max) {
@@ -594,10 +741,13 @@
       zombies = [];
       stars = [];
       chests = [];
+      consumables = [];
       bloodParticles = [];
+      effectParticles = [];
       upgradeChoices = [];
       upgradeSource = "score";
       upgradeMultiplier = 1;
+      upgradeLuckTier = "normal";
       nextUpgradeScore = 10;
       pendingScoreUpgrade = false;
       spawnTimer = 0;
@@ -651,6 +801,19 @@
       return choices;
     }
 
+    function rollLuckTier() {
+      const roll = Math.random();
+      if (roll < 0.01) return "luckiest";
+      if (roll < 0.06) return "lucky";
+      return "normal";
+    }
+
+    function luckMultiplier(tier, source) {
+      if (tier === "luckiest") return source === "chest" ? 4 : 3;
+      if (tier === "lucky") return source === "chest" ? 3 : 2;
+      return source === "chest" ? 2 : 1;
+    }
+
     function upgradeWeight(upgrade) {
       if (upgrade.rarity === "Common") return 8;
       if (upgrade.rarity === "Rare") return 2;
@@ -659,19 +822,39 @@
 
     function openUpgrade(source = "score") {
       upgradeSource = source;
-      upgradeMultiplier = source === "chest" ? 2 : 1;
-      upgradeChoices = chooseUpgradeOptions();
+      upgradeLuckTier = source === "chest" ? rollLuckTier() : "normal";
+      upgradeMultiplier = luckMultiplier(upgradeLuckTier, source);
+      upgradeChoices = chooseUpgradeOptions().map(upgrade => {
+        if (source !== "score") return { ...upgrade, drawTier: "normal", drawMultiplier: 1 };
+        const drawTier = rollLuckTier();
+        return { ...upgrade, drawTier, drawMultiplier: luckMultiplier(drawTier, "score") };
+      });
       setState("upgrade");
     }
 
     function advanceUpgradeMilestone() {
-      if (nextUpgradeScore === 10) nextUpgradeScore = 25;
-      else if (nextUpgradeScore === 25) nextUpgradeScore = 50;
-      else nextUpgradeScore *= 2;
+      const milestoneIndex = SCORE_UPGRADE_MILESTONES.indexOf(nextUpgradeScore);
+      if (milestoneIndex >= 0 && milestoneIndex < SCORE_UPGRADE_MILESTONES.length - 1) {
+        nextUpgradeScore = SCORE_UPGRADE_MILESTONES[milestoneIndex + 1];
+      } else {
+        nextUpgradeScore += 100;
+      }
     }
 
-    function upgradeDescription(upgrade, multiplier = upgradeMultiplier) {
-      const amount = upgrade.value * multiplier;
+    function getUpgradeIncrement(upgrade) {
+      if (upgrade.id === "slowness") return player.slowness === 0 ? 0.3 : 0.1;
+      if (upgrade.id === "poison") return player.poison === 0 ? 0.3 : 0.1;
+      if (upgrade.id === "burning") return 0.15;
+      if (upgrade.id === "weakness") return player.weakness === 1 ? 0.5 : 0.1;
+      return upgrade.value;
+    }
+
+    function effectiveUpgradeMultiplier(upgrade) {
+      return upgradeMultiplier * (upgrade.drawMultiplier || 1);
+    }
+
+    function upgradeDescription(upgrade, multiplier = effectiveUpgradeMultiplier(upgrade)) {
+      const amount = getUpgradeIncrement(upgrade) * multiplier;
       if (upgrade.id === "damage") return `+${formatNumber(amount)} star damage`;
       if (upgrade.id === "attackSpeed") return `${amount}% faster recharge`;
       if (upgrade.id === "projectileSpeed") return `+${amount} projectile speed`;
@@ -682,12 +865,16 @@
       if (upgrade.id === "pierce") return `+${amount} enemies pierced`;
       if (upgrade.id === "burst") return `+${amount} stored star charges`;
       if (upgrade.id === "moreProjectiles") return `+${amount} simultaneous projectiles`;
-      return `+${amount} ricochets`;
+      if (upgrade.id === "ricochet") return `+${amount} ricochets`;
+      if (upgrade.id === "slowness") return `+${formatNumber(amount * 100)}% slow on hit for 3 seconds`;
+      if (upgrade.id === "poison") return `+${formatNumber(amount)}x damage per poison tick`;
+      if (upgrade.id === "burning") return `+${formatNumber(amount)}x damage per burning tick`;
+      return `+${formatNumber(amount)}x damage received while weakened`;
     }
 
     function applyUpgrade(upgrade) {
       if (!upgrade || state !== "upgrade") return;
-      const amount = upgrade.value * upgradeMultiplier;
+      const amount = getUpgradeIncrement(upgrade) * effectiveUpgradeMultiplier(upgrade);
       if (upgrade.id === "damage") player.damage += amount;
       if (upgrade.id === "attackSpeed") player.attackCooldown = Math.max(0.12, player.attackCooldown * (1 - amount / 100));
       if (upgrade.id === "projectileSpeed") player.projectileSpeed += amount;
@@ -705,6 +892,14 @@
       }
       if (upgrade.id === "moreProjectiles") player.moreProjectiles += amount;
       if (upgrade.id === "ricochet") player.ricochet += amount;
+      if (upgrade.id === "slowness") player.slowness += amount;
+      if (upgrade.id === "poison") player.poison += amount;
+      if (upgrade.id === "burning") player.burning += amount;
+      if (upgrade.id === "weakness") player.weakness += amount;
+      if (upgradeSource === "score") {
+        player.maxHealth += 5;
+        player.health += 5;
+      }
       setState("playing");
     }
 
@@ -717,10 +912,107 @@
       if (Math.random() < CHEST_DROP_CHANCE) {
         chests.push(new Chest(zombie.x, zombie.y));
       }
+      if (Math.random() < FLESH_DROP_CHANCE) {
+        consumables.push(new RottenFlesh(zombie.x, zombie.y));
+      }
       if (killCount >= nextUpgradeScore) {
         pendingScoreUpgrade = true;
         advanceUpgradeMilestone();
       }
+    }
+
+    function damageZombie(zombie, damage) {
+      if (zombie.dead) return;
+      const multiplier = zombie.weaknessTimer > 0 ? zombie.weaknessMultiplier : 1;
+      zombie.health -= damage * multiplier;
+      if (zombie.health <= 0) defeatZombie(zombie);
+    }
+
+    function applyStatusEffects(zombie) {
+      if (player.slowness > 0) {
+        zombie.slownessTimer = 3;
+        zombie.slownessAmount = player.slowness;
+      }
+      if (player.weakness > 1) {
+        zombie.weaknessTimer = 3;
+        zombie.weaknessMultiplier = player.weakness;
+      }
+      if (player.poison > 0 && player.burning > 0) {
+        zombie.poisonTimer = 0;
+        zombie.burningTimer = 0;
+        zombie.combinedTimer = 4;
+        zombie.combinedTickTimer = 1;
+        zombie.combinedDamage = player.damage * (player.poison + player.burning);
+        zombie.fireSpreadTimer = 0.2;
+      } else {
+        if (player.poison > 0) {
+          zombie.poisonTimer = 4;
+          zombie.poisonTickTimer = 1;
+          zombie.poisonDamage = player.damage * player.poison;
+        }
+        if (player.burning > 0) {
+          zombie.burningTimer = 2;
+          zombie.burningTickTimer = 1;
+          zombie.burningDamage = player.damage * player.burning;
+          zombie.fireSpreadTimer = 0.2;
+        }
+      }
+    }
+
+    function updateTimedDamage(zombie, timerProperty, tickProperty, damageProperty, dt) {
+      if (zombie[timerProperty] <= 0 || zombie.dead) return;
+      zombie[timerProperty] -= dt;
+      zombie[tickProperty] -= dt;
+      if (zombie[tickProperty] <= 0) {
+        zombie[tickProperty] += 1;
+        damageZombie(zombie, zombie[damageProperty]);
+      }
+      zombie[timerProperty] = Math.max(0, zombie[timerProperty]);
+    }
+
+    function spreadFireFrom(source, combined) {
+      const spreadRadius = 90;
+      for (const target of zombies) {
+        if (target === source || target.dead) continue;
+        if (Math.hypot(target.x - source.x, target.y - source.y) > spreadRadius) continue;
+        if (combined && target.combinedTimer <= 0) {
+          target.combinedTimer = 4;
+          target.combinedTickTimer = 1;
+          target.combinedDamage = source.combinedDamage;
+          target.fireSpreadTimer = 0.35;
+        } else if (!combined && target.burningTimer <= 0 && target.combinedTimer <= 0) {
+          target.burningTimer = 2;
+          target.burningTickTimer = 1;
+          target.burningDamage = source.burningDamage;
+          target.fireSpreadTimer = 0.35;
+        }
+      }
+    }
+
+    function updateZombieEffects(zombie, dt) {
+      zombie.slownessTimer = Math.max(0, zombie.slownessTimer - dt);
+      if (zombie.slownessTimer === 0) zombie.slownessAmount = 0;
+      zombie.weaknessTimer = Math.max(0, zombie.weaknessTimer - dt);
+      if (zombie.weaknessTimer === 0) zombie.weaknessMultiplier = 1;
+
+      updateTimedDamage(zombie, "poisonTimer", "poisonTickTimer", "poisonDamage", dt);
+      updateTimedDamage(zombie, "burningTimer", "burningTickTimer", "burningDamage", dt);
+      updateTimedDamage(zombie, "combinedTimer", "combinedTickTimer", "combinedDamage", dt);
+      if (zombie.dead) return;
+
+      if (zombie.burningTimer > 0 || zombie.combinedTimer > 0) {
+        zombie.fireSpreadTimer -= dt;
+        if (zombie.fireSpreadTimer <= 0) {
+          spreadFireFrom(zombie, zombie.combinedTimer > 0);
+          zombie.fireSpreadTimer = 0.35;
+        }
+      }
+
+      if (zombie.slownessTimer > 0 && Math.random() < dt * 7) spawnEffectParticle(zombie, "ice");
+      if (zombie.poisonTimer > 0 && Math.random() < dt * 7) spawnEffectParticle(zombie, "poison");
+      if (zombie.burningTimer > 0 && Math.random() < dt * 10) spawnEffectParticle(zombie, "fire");
+      if (zombie.combinedTimer > 0 && Math.random() < dt * 11) spawnEffectParticle(zombie, "copperFire");
+      if (zombie.weaknessTimer > 0 && Math.random() < dt * 6) spawnEffectParticle(zombie, "weakness");
     }
 
     function findRicochetTarget(star, sourceZombie) {
@@ -763,8 +1055,20 @@
 
       for (const particle of bloodParticles) particle.update(dt);
       bloodParticles = bloodParticles.filter(particle => particle.life > 0);
+      for (const particle of effectParticles) particle.update(dt);
+      effectParticles = effectParticles.filter(particle => particle.life > 0);
 
       for (const chest of chests) chest.update(dt);
+      for (const consumable of consumables) consumable.update(dt);
+
+      const collectedConsumable = consumables.find(consumable =>
+        Math.hypot(consumable.x - player.x, consumable.y - player.y) < consumable.radius + player.radius
+      );
+      if (collectedConsumable) {
+        consumables = consumables.filter(consumable => consumable !== collectedConsumable);
+        player.health = Math.min(player.maxHealth, player.health + 5);
+        spawnBlood(player.x, player.y, 10, "#80bd54");
+      }
 
       const collectedChest = chests.find(chest =>
         Math.hypot(chest.x - player.x, chest.y - player.y) < chest.radius + player.radius
@@ -781,6 +1085,7 @@
 
       for (const zombie of zombies) {
         zombie.update(dt, player);
+        if (zombie.dead) continue;
 
         const touchingPlayer = Math.hypot(zombie.x - player.x, zombie.y - player.y) < zombie.radius + player.radius;
         if (touchingPlayer && zombie.attackTimer <= 0) {
@@ -792,19 +1097,18 @@
       }
 
       for (const star of stars) {
-        if (!star.alive) continue;
+        if (!star.alive || star.launchDelay > 0) continue;
 
         for (const zombie of zombies) {
           if (zombie.dead || star.hitZombieIds.has(zombie.id)) continue;
 
           const hit = Math.hypot(star.x - zombie.x, star.y - zombie.y) < star.radius + zombie.radius;
           if (hit) {
-            zombie.health -= star.damage;
             star.hitZombieIds.add(zombie.id);
+            applyStatusEffects(zombie);
+            damageZombie(zombie, star.damage);
             spawnBlood(star.x, star.y, 6, "#8f1722");
             if (settings.screenShake) shakeTime = 0.04;
-
-            if (zombie.health <= 0) defeatZombie(zombie);
 
             const ricochetTarget = star.ricochetsLeft > 0 ? findRicochetTarget(star, zombie) : null;
             if (ricochetTarget) {
@@ -913,8 +1217,11 @@
       ctx.textAlign = "left";
 
       const maxCharges = 1 + player.burst;
+      const currentRechargeDuration = player.attackCharges === 0
+        ? player.attackCooldown
+        : player.attackCooldown * 0.5;
       const rechargePercent = player.attackCharges < maxCharges
-        ? player.rechargeTimer / player.attackCooldown
+        ? player.rechargeTimer / currentRechargeDuration
         : 1;
       ctx.fillStyle = "rgba(8, 8, 8, 0.55)";
       ctx.fillRect(22, HEIGHT - 68, 238, 45);
@@ -992,14 +1299,15 @@
       menuButtons.length = 0;
       const options = [
         `SCREEN SHAKE: ${settings.screenShake ? "ON" : "OFF"}`,
+        `PARTICLES: ${settings.particles ? "ON" : "OFF"}`,
         "BACK"
       ];
       for (let i = 0; i < options.length; i++) {
-        menuButtons.push(drawMenuButton(options[i], WIDTH / 2 - 230, 280 + i * 115, 460, 72, settingsSelection === i));
+        menuButtons.push(drawMenuButton(options[i], WIDTH / 2 - 230, 245 + i * 100, 460, 72, settingsSelection === i));
       }
       ctx.fillStyle = "#b8b5a7";
       ctx.font = "19px Arial";
-      ctx.fillText("Screen Shake gives attacks a little extra impact.", WIDTH / 2, 570);
+      ctx.fillText("Particles control blood and all elemental effect visuals.", WIDTH / 2, 590);
       ctx.fillText("Press Escape to return", WIDTH / 2, 710);
       ctx.textAlign = "left";
     }
@@ -1042,7 +1350,11 @@
         ["Pierce", formatNumber(player.pierce)],
         ["Burst capacity", formatNumber(1 + player.burst)],
         ["Projectiles", formatNumber(1 + player.moreProjectiles)],
-        ["Ricochet", formatNumber(player.ricochet)]
+        ["Ricochet", formatNumber(player.ricochet)],
+        ["Slowness", `${formatNumber(player.slowness * 100)}%`],
+        ["Poison tick", `${formatNumber(player.poison)}x`],
+        ["Burning tick", `${formatNumber(player.burning)}x`],
+        ["Weakness", `${formatNumber(player.weakness)}x`]
       ];
       const cellWidth = 310;
       for (let i = 0; i < stats.length; i++) {
@@ -1085,13 +1397,16 @@
       ctx.textAlign = "center";
       ctx.fillStyle = "#ffe078";
       ctx.font = "bold 52px Arial";
-      ctx.fillText(upgradeSource === "chest" ? "CHEST UPGRADE ×2" : "SCORE UPGRADE", WIDTH / 2, 118);
+      const chestTitle = upgradeLuckTier === "luckiest"
+        ? "LUCKIEST CHEST ×4"
+        : upgradeLuckTier === "lucky" ? "LUCKY CHEST ×3" : "CHEST UPGRADE ×2";
+      ctx.fillText(upgradeSource === "chest" ? chestTitle : "SCORE UPGRADE  •  +5 MAX HEALTH", WIDTH / 2, 118);
       ctx.fillStyle = "#f4f0dc";
       ctx.font = "23px Arial";
       ctx.fillText(
         upgradeSource === "chest"
-          ? "Lucky drop! Every choice has double its normal effect."
-          : `Milestone reached! Choose one upgrade at score ${killCount}.`,
+          ? `Every choice has ${upgradeMultiplier}× its normal effect.`
+          : `Milestone reached at score ${killCount}. Lucky cards have boosted stats.`,
         WIDTH / 2,
         158
       );
@@ -1113,6 +1428,14 @@
         ctx.lineWidth = 4;
         ctx.fillRect(x, y, cardWidth, height);
         ctx.strokeRect(x, y, cardWidth, height);
+        if (upgrade.drawTier && upgrade.drawTier !== "normal") {
+          const drawLabel = upgrade.drawTier === "luckiest" ? "LUCKIEST DRAW ×3" : "LUCKY DRAW ×2";
+          ctx.fillStyle = upgrade.drawTier === "luckiest" ? "#fff0a0" : "#77e4ff";
+          ctx.fillRect(x + 38, y + 18, cardWidth - 76, 30);
+          ctx.fillStyle = "#1b1b18";
+          ctx.font = "bold 15px Arial";
+          ctx.fillText(drawLabel, x + cardWidth / 2, y + 39);
+        }
         ctx.fillStyle = "#c92f37";
         ctx.beginPath();
         ctx.arc(x + cardWidth / 2, y + 100, 58, 0, Math.PI * 2);
@@ -1246,7 +1569,7 @@
       drawBackground();
 
       for (const particle of bloodParticles) {
-        particle.draw();
+        if (settings.particles) particle.draw();
       }
 
       for (const star of stars) {
@@ -1257,8 +1580,16 @@
         chest.draw();
       }
 
+      for (const consumable of consumables) {
+        consumable.draw();
+      }
+
       for (const zombie of zombies) {
         zombie.draw();
+      }
+
+      if (settings.particles) {
+        for (const particle of effectParticles) particle.draw();
       }
 
       player.draw();
@@ -1292,6 +1623,13 @@
     function activateSetting(index) {
       if (index === 0) settings.screenShake = !settings.screenShake;
       if (index === 1) {
+        settings.particles = !settings.particles;
+        if (!settings.particles) {
+          bloodParticles = [];
+          effectParticles = [];
+        }
+      }
+      if (index === 2) {
         setState(settingsReturnState);
         return;
       }
@@ -1328,7 +1666,7 @@
 
       if (state === "settings" && (event.key === "ArrowUp" || event.key === "ArrowDown")) {
         event.preventDefault();
-        settingsSelection = (settingsSelection + (event.key === "ArrowDown" ? 1 : 1)) % 2;
+        settingsSelection = (settingsSelection + (event.key === "ArrowDown" ? 1 : 2)) % 3;
         return;
       }
 
@@ -1372,14 +1710,25 @@
 
     function throwStarAt(position) {
       if (state !== "playing" || player.attackCharges <= 0) return;
-      player.attackCharges -= 1;
-      if (player.attackCharges === 0) player.rechargeTimer = 0;
+      const chargedStars = player.attackCharges;
+      player.attackCharges = 0;
+      player.rechargeTimer = 0;
 
       const projectileCount = 1 + player.moreProjectiles;
       const spacing = 20;
-      for (let i = 0; i < projectileCount; i++) {
-        const lane = (i - (projectileCount - 1) / 2) * spacing;
-        stars.push(new ThrowingStar(player.x, player.y, position.x, position.y, 0, lane));
+      for (let burstIndex = 0; burstIndex < chargedStars; burstIndex++) {
+        for (let i = 0; i < projectileCount; i++) {
+          const lane = (i - (projectileCount - 1) / 2) * spacing;
+          stars.push(new ThrowingStar(
+            player.x,
+            player.y,
+            position.x,
+            position.y,
+            0,
+            lane,
+            burstIndex * BURST_LAUNCH_DELAY
+          ));
+        }
       }
     }
 
