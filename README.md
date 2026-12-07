@@ -11,7 +11,7 @@ Open [the game on GitHub Pages](https://leonard331311-oss.github.io/ninja-game/)
 - **Computer:** Move with **W A S D** or the **arrow keys**. Click or hold in the arena to throw shuriken toward that point.
 - **Touchscreen:** Drag the joystick in the lower-left corner to move. Hold **ATTACK** to repeatedly target the nearest zombie. You can also hold in the arena to fire toward that point.
 
-Avoid the zombies. They follow you, drain your health when they touch you, and arrive more frequently as time passes. Your run ends when your health reaches zero. The game reports how many zombies you defeated and how long you survived.
+Avoid the zombies. They follow you, drain your health when they touch you, and arrive more frequently as you defeat more of them. Your run ends when your health reaches zero. The game reports how many zombies you defeated and how long you survived.
 
 ## Chests and upgrades
 
