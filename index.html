@@ -152,7 +152,13 @@
     const SETTINGS_KEY = "ninja-head-survival-settings";
     const CHEST_DROP_CHANCE = 0.01;
     const FLESH_DROP_CHANCE = 0.05;
-    const SCORE_UPGRADE_MILESTONES = [10, 20, 30, 50, 75, 100, 150, 200, 300, 400, 500];
+    const SCORE_UPGRADE_MILESTONES = [
+      10, 20, 30, 50, 75, 100, 150, 200, 250, 300, 350, 400, 450, 500,
+      600, 700, 800, 900, 1000, 1200, 1400, 1600, 1800, 2000, 2300, 2600, 2900,
+      3400, 3800, 4000, 4500, 5000
+    ];
+    const HORDE_MILESTONES = [200, 400, 650, 850, 1250, 1500, 1750];
+    const LATE_GAME_SCORE = 10000;
     const BURST_LAUNCH_DELAY = 0.045;
     const KNOCKBACK_DISTANCE = 8;
     const ZOMBIE_KNOCKBACK_DURATION = 0.08;
@@ -160,9 +166,14 @@
     const EVENT_WARNING_DURATION = 3;
     const HORDE_DURATION = 15;
     const FULL_CIRCLE = Math.PI * 2;
+    const PLAYER_BASE_ATTACK_COOLDOWN = 0.55;
+    const PLAYER_MIN_ATTACK_COOLDOWN = 0.12;
+    const PLAYER_BASE_PROJECTILE_SPEED = 650;
     const DEFENDER_ACTIVE_TIME = 10;
     const DEFENDER_REST_TIME = 5;
     const DEFENDER_TRANSITION_TIME = 0.4;
+    const DEFENDER_ORBIT_RADIUS = 160;
+    const DEFENDER_ANGULAR_SPEED = 2.7;
     const EXPLOSION_RADIUS = 75;
     const EXPLOSION_DURATION = 0.28;
     const BOSS_JUMP_WINDUP = 0.72;
@@ -172,10 +183,6 @@
     const DASHER_SPEED = 400;
     const DASHER_SIDE_VOLLEYS = 4;
     const ENERGY_BALL_SPEED = 230;
-    const EVENT_MILESTONES = {
-      horde: [200, 400, 600, 800, 1100],
-      boss: [300, 500, 700, 1000]
-    };
     const ZOMBIE_VARIANTS = {
       buff: { minScore: 71, interval: [15, 35], radius: 34, health: 3, damage: 1.5, speed: 0.8, attackSpeed: 1.5, damageReduction: 0.25 },
       tank: { minScore: 31, interval: [5, 8], radius: 31, health: 1.5, damage: 0.8, speed: 1, damageReduction: 0.5 },
@@ -226,7 +233,8 @@
     let upgradeMultiplier = 1;
     let upgradeLuckTier = "normal";
     let upgradePicksRemaining = 1;
-    let nextUpgradeScore = 10;
+    let upgradeRerollsRemaining = 0;
+    let nextUpgradeScore = SCORE_UPGRADE_MILESTONES[0];
     let pendingScoreUpgrades = 0;
     let menuSelection = 0;
     let settingsSelection = 0;
@@ -236,7 +244,6 @@
     let lastTime = 0;
     let spawnProgress = 0;
     let variantCountdowns = {};
-    let nextEventScore = {};
     let queuedEvents = [];
     let arenaEvent = null;
     let defeatedBosses = [];
@@ -251,7 +258,7 @@
     const upgradeCards = [];
     const pauseButtons = [];
     const hudPauseButton = { x: WIDTH / 2 - 66, y: 20, width: 132, height: 42 };
-    const upgradeRerollButton = { x: WIDTH / 2 - 120, y: 650, width: 240, height: 58 };
+    const upgradeRerollButton = { x: WIDTH / 2 - 150, y: 650, width: 300, height: 58 };
     const heldAttack = { active: false, pointerId: null, autoTarget: false, x: 0, y: 0 };
 
     const UPGRADE_POOL = [
@@ -262,22 +269,23 @@
       { id: "maxHealth", name: "Max Health", icon: "HP", rarity: "Common", value: 8 },
       { id: "healthRegeneration", name: "Health Regeneration", icon: "REGEN", rarity: "Common", value: 0.1 },
       { id: "knockback", name: "Knockback", icon: "PUSH", rarity: "Common", value: 1 },
-      { id: "consumableHealing", name: "Consumable Healing", icon: "HEAL", rarity: "Common", value: 5, fixedPerPick: true },
+      { id: "consumableHealing", name: "Consumable Healing", icon: "HEAL", rarity: "Common", value: 5 },
       { id: "lifeSteal", name: "Life Steal", icon: "LIFE", rarity: "Rare", value: 0.5 },
       { id: "pierce", name: "Pierce", icon: "PIERCE", rarity: "Rare", value: 1 },
       { id: "burst", name: "Burst", icon: "BURST", rarity: "Rare", value: 1 },
       { id: "armor", name: "Armor", icon: "ARMOR", rarity: "Rare", value: 1 },
       { id: "criticalHit", name: "Critical Hit", icon: "CRIT", rarity: "Rare", value: 0.03 },
+      { id: "reroll", name: "Reroll", icon: "REROLL", rarity: "Rare", value: 1 },
       { id: "moreProjectiles", name: "More Projectiles", icon: "+STAR", rarity: "Mythic", value: 1 },
       { id: "ricochet", name: "Ricochet", icon: "BOUNCE", rarity: "Mythic", value: 1 },
       { id: "slowness", name: "Slowness", icon: "ICE", rarity: "Mythic", value: 0.1 },
       { id: "poison", name: "Poison", icon: "TOXIN", rarity: "Mythic", value: 0.1 },
       { id: "burning", name: "Burning", icon: "FIRE", rarity: "Mythic", value: 0.15 },
       { id: "weakness", name: "Weakness", icon: "WEAK", rarity: "Mythic", value: 0.1 },
-      { id: "exploding", name: "Exploding", icon: "BLAST", rarity: "Mythic", value: 0.2, fixedPerPick: true },
-      { id: "chainReaction", name: "Chain Reaction", icon: "CHAIN", rarity: "Exotic", value: 0.05, fixedPerPick: true },
-      { id: "bounce", name: "Bounce", icon: "WALL", rarity: "Exotic", value: 1, fixedPerPick: true },
-      { id: "defenders", name: "Defenders", icon: "ORBIT", rarity: "Exotic", value: 1, fixedPerPick: true }
+      { id: "exploding", name: "Exploding", icon: "BLAST", rarity: "Mythic", value: 0.2 },
+      { id: "chainReaction", name: "Chain Reaction", icon: "CHAIN", rarity: "Exotic", value: 0.05 },
+      { id: "bounce", name: "Bounce", icon: "WALL", rarity: "Exotic", value: 1 },
+      { id: "defenders", name: "Defenders", icon: "ORBIT", rarity: "Exotic", value: 1 }
     ];
 
     function loadHighScore() {
@@ -340,8 +348,8 @@
         this.criticalHit = 0;
         this.knockbackX = 0;
         this.knockbackY = 0;
-        this.attackCooldown = 0.55;
-        this.projectileSpeed = 650;
+        this.attackCooldown = PLAYER_BASE_ATTACK_COOLDOWN;
+        this.projectileSpeed = PLAYER_BASE_PROJECTILE_SPEED;
         this.healthRegeneration = 0;
         this.lifeSteal = 0;
         this.consumableHealing = 5;
@@ -356,11 +364,16 @@
         this.exploding = 0;
         this.chainReaction = 0;
         this.bounce = 0;
+        this.rerollsPerEncounter = 1;
         this.defenders = [];
         this.defenderTime = -DEFENDER_TRANSITION_TIME;
         this.defenderAngle = 0;
         this.attackCharges = 1;
         this.rechargeTimer = 0;
+      }
+
+      get defenderRestDuration() {
+        return DEFENDER_REST_TIME * this.attackCooldown / PLAYER_BASE_ATTACK_COOLDOWN;
       }
 
       update(dt) {
@@ -812,14 +825,14 @@
       constructor(x, y) {
         super(x, y, "boss");
         this.radius = 68;
-        this.slamRadius = 142;
-        this.jumpRadius = 190;
+        this.slamRadius = 190;
+        this.jumpRadius = 200;
         const encounterMultiplier = 20 + 10 * bossesDefeated;
         this.maxHealth *= encounterMultiplier;
         this.health = this.maxHealth;
-        this.attackDamage *= encounterMultiplier;
-        this.damageReduction = 0.75;
-        this.attackCooldown *= 3;
+        this.attackDamage *= 10 + 10 * bossesDefeated;
+        this.damageReduction = Math.min(0.95, 0.75 + 0.05 * bossesDefeated);
+        this.attackCooldown *= Math.max(0.5, 1 - 0.05 * bossesDefeated);
         this.attackTimer = 0.6;
         this.phase = "walk";
         this.phaseTime = 0;
@@ -1504,11 +1517,11 @@
       upgradeMultiplier = 1;
       upgradeLuckTier = "normal";
       upgradePicksRemaining = 1;
-      nextUpgradeScore = 10;
+      upgradeRerollsRemaining = 0;
+      nextUpgradeScore = SCORE_UPGRADE_MILESTONES[0];
       pendingScoreUpgrades = 0;
       spawnProgress = 0;
       variantCountdowns = {};
-      nextEventScore = { horde: EVENT_MILESTONES.horde[0], boss: EVENT_MILESTONES.boss[0] };
       queuedEvents = [];
       arenaEvent = null;
       defeatedBosses = [];
@@ -1573,11 +1586,17 @@
     }
 
     function queueScoreEvents() {
-      for (const [type, milestones] of Object.entries(EVENT_MILESTONES)) {
-        if (killCount !== nextEventScore[type]) continue;
-        queuedEvents.push(type);
-        const index = milestones.indexOf(killCount);
-        nextEventScore[type] = index >= 0 ? (milestones[index + 1] ?? killCount + 200) : killCount + 200;
+      const bossInterval = killCount <= LATE_GAME_SCORE ? 1000 : 5000;
+      if (killCount === 500 || (killCount >= 1000 && killCount % bossInterval === 0)) {
+        queuedEvents.push("boss");
+        return;
+      }
+
+      const hordeInterval = killCount <= LATE_GAME_SCORE ? 250 : 500;
+      const lastListedHorde = HORDE_MILESTONES[HORDE_MILESTONES.length - 1];
+      if (HORDE_MILESTONES.includes(killCount) ||
+          (killCount > lastListedHorde && killCount % hordeInterval === 0)) {
+        queuedEvents.push("horde");
       }
     }
 
@@ -1667,13 +1686,14 @@
       upgradeLuckTier = source === "score" ? "normal" : rollLuckTier();
       upgradeMultiplier = luckMultiplier(upgradeLuckTier, source);
       upgradePicksRemaining = source === "bossChest" ? 2 : 1;
+      upgradeRerollsRemaining = player.rerollsPerEncounter;
       dealUpgradeCards();
       setState("upgrade");
     }
 
     function dealUpgradeCards(pool = UPGRADE_POOL) {
       upgradeChoices = chooseUpgradeOptions(pool).map(upgrade => {
-        if (upgradeSource !== "score" || upgrade.fixedPerPick) return upgrade;
+        if (upgradeSource !== "score") return upgrade;
         const drawTier = rollLuckTier();
         return { ...upgrade, drawTier, drawMultiplier: luckMultiplier(drawTier, "score") };
       });
@@ -1681,6 +1701,8 @@
     }
 
     function rerollUpgradeCards() {
+      if (upgradeRerollsRemaining <= 0) return;
+      upgradeRerollsRemaining -= 1;
       const displayedIds = new Set(upgradeChoices.map(upgrade => upgrade.id));
       const replacements = UPGRADE_POOL.filter(upgrade => !displayedIds.has(upgrade.id));
       dealUpgradeCards(replacements.length >= upgradeChoices.length ? replacements : UPGRADE_POOL);
@@ -1691,30 +1713,35 @@
       if (milestoneIndex >= 0 && milestoneIndex < SCORE_UPGRADE_MILESTONES.length - 1) {
         nextUpgradeScore = SCORE_UPGRADE_MILESTONES[milestoneIndex + 1];
       } else {
-        nextUpgradeScore += 100;
+        nextUpgradeScore += nextUpgradeScore < LATE_GAME_SCORE ? 500 : 1000;
       }
     }
 
-    function getUpgradeIncrement(upgrade) {
-      if (upgrade.id === "slowness") return player.slowness === 0 ? 0.3 : 0.1;
-      if (upgrade.id === "poison") return player.poison === 0 ? 0.3 : 0.1;
-      if (upgrade.id === "burning") return 0.15;
-      if (upgrade.id === "weakness") return player.weakness === 1 ? 0.5 : 0.1;
-      if (upgrade.id === "exploding" && player.exploding === 0) return 1;
+    function getUpgradeAmount(upgrade) {
+      const multiplier = upgradeMultiplier * (upgrade.drawMultiplier || 1);
+      const amount = upgrade.value * multiplier;
+      if (upgrade.id === "attackSpeed") {
+        const remainingReduction = (1 - PLAYER_MIN_ATTACK_COOLDOWN / player.attackCooldown) * 100;
+        return Math.min(amount, remainingReduction);
+      }
+      if (upgrade.id === "criticalHit") return Math.min(1 - player.criticalHit, amount);
+      if (upgrade.id === "slowness" && player.slowness === 0) return 0.3 * multiplier;
+      if (upgrade.id === "poison" && player.poison === 0) return 0.3 * multiplier;
+      if (upgrade.id === "weakness" && player.weakness === 1) return 0.5 * multiplier;
+      if (upgrade.id === "exploding" && player.exploding === 0) {
+        return 1 + (multiplier - 1) * upgrade.value;
+      }
       if (upgrade.id === "chainReaction") {
-        return Math.min(1 - player.chainReaction, player.chainReaction === 0 ? 0.1 : upgrade.value);
+        const gain = player.chainReaction === 0 ? 0.1 + (multiplier - 1) * upgrade.value : amount;
+        return Math.min(1 - player.chainReaction, gain);
       }
-      return upgrade.value;
+      return amount;
     }
 
-    function effectiveUpgradeMultiplier(upgrade) {
-      return upgrade.fixedPerPick ? 1 : upgradeMultiplier * (upgrade.drawMultiplier || 1);
-    }
-
-    function upgradeDescription(upgrade, multiplier = effectiveUpgradeMultiplier(upgrade)) {
-      const amount = getUpgradeIncrement(upgrade) * multiplier;
+    function upgradeDescription(upgrade) {
+      const amount = getUpgradeAmount(upgrade);
       if (upgrade.id === "damage") return `+${formatNumber(amount)} star damage`;
-      if (upgrade.id === "attackSpeed") return `${amount}% faster recharge`;
+      if (upgrade.id === "attackSpeed") return `${formatNumber(amount)}% shorter attack cooldown`;
       if (upgrade.id === "projectileSpeed") return `+${amount} projectile speed`;
       if (upgrade.id === "speed") return `+${amount} movement speed`;
       if (upgrade.id === "maxHealth") return `+${amount} maximum health`;
@@ -1727,6 +1754,7 @@
       if (upgrade.id === "healthRegeneration") return `+${formatNumber(amount)} health per second`;
       if (upgrade.id === "lifeSteal") return `+${formatNumber(amount)} health per kill`;
       if (upgrade.id === "consumableHealing") return `+${amount} health from each consumable`;
+      if (upgrade.id === "reroll") return `+${amount} ${amount === 1 ? "reroll" : "rerolls"} per encounter`;
       if (upgrade.id === "pierce") return `+${amount} enemies pierced`;
       if (upgrade.id === "burst") return `+${amount} stored star charges`;
       if (upgrade.id === "moreProjectiles") return `+${amount} simultaneous projectiles`;
@@ -1736,21 +1764,25 @@
       if (upgrade.id === "burning") return `+${formatNumber(amount)}x damage per burning tick`;
       if (upgrade.id === "exploding") return `Enemies explode on death for ${formatNumber(player.exploding + amount)}× your damage`;
       if (upgrade.id === "chainReaction") return `${formatNumber((player.chainReaction + amount) * 100)}% chance on hit to launch 5 stars`;
-      if (upgrade.id === "bounce") return "+1 wall bounce per star";
-      if (upgrade.id === "defenders") return "+1 orbiting shuriken. Active for 10s, rests for 5s.";
+      if (upgrade.id === "bounce") return `+${amount} wall ${amount === 1 ? "bounce" : "bounces"} per star`;
+      if (upgrade.id === "defenders") {
+        return `+${amount} orbiting shuriken. Active for ${DEFENDER_ACTIVE_TIME}s, rests for ${formatNumber(player.defenderRestDuration)}s.`;
+      }
       return `+${formatNumber(amount)}x damage received while weakened`;
     }
 
     function applyUpgrade(upgrade) {
       if (state !== "upgrade" || !upgradeChoices.includes(upgrade)) return;
-      const amount = getUpgradeIncrement(upgrade) * effectiveUpgradeMultiplier(upgrade);
+      const amount = getUpgradeAmount(upgrade);
       if (upgrade.id === "damage") player.damage += amount;
-      if (upgrade.id === "attackSpeed") player.attackCooldown = Math.max(0.12, player.attackCooldown * (1 - amount / 100));
+      if (upgrade.id === "attackSpeed") {
+        player.attackCooldown = Math.max(PLAYER_MIN_ATTACK_COOLDOWN, player.attackCooldown * (1 - amount / 100));
+      }
       if (upgrade.id === "projectileSpeed") player.projectileSpeed += amount;
       if (upgrade.id === "speed") player.speed += amount;
       if (upgrade.id === "knockback") player.knockback += amount;
       if (upgrade.id === "armor") player.armor += amount;
-      if (upgrade.id === "criticalHit") player.criticalHit = Math.min(1, player.criticalHit + amount);
+      if (upgrade.id === "criticalHit") player.criticalHit += amount;
       if (upgrade.id === "maxHealth") {
         player.maxHealth += amount;
         player.health += amount;
@@ -1758,6 +1790,7 @@
       if (upgrade.id === "healthRegeneration") player.healthRegeneration += amount;
       if (upgrade.id === "lifeSteal") player.lifeSteal += amount;
       if (upgrade.id === "consumableHealing") player.consumableHealing += amount;
+      if (upgrade.id === "reroll") player.rerollsPerEncounter += amount;
       if (upgrade.id === "pierce") player.pierce += amount;
       if (upgrade.id === "burst") {
         player.burst += amount;
@@ -1772,7 +1805,9 @@
       if (upgrade.id === "exploding") player.exploding += amount;
       if (upgrade.id === "chainReaction") player.chainReaction += amount;
       if (upgrade.id === "bounce") player.bounce += amount;
-      if (upgrade.id === "defenders") player.defenders.push({ contacts: new Set(), scale: 0 });
+      if (upgrade.id === "defenders") {
+        for (let i = 0; i < amount; i++) player.defenders.push({ contacts: new Set(), scale: 0 });
+      }
       if (upgradeSource === "score") {
         player.maxHealth += 5;
         player.health += 5;
@@ -1883,22 +1918,31 @@
 
     function updateDefenders(dt) {
       if (player.defenders.length === 0) return;
-      const cycleTime = DEFENDER_ACTIVE_TIME + DEFENDER_REST_TIME;
-      player.defenderTime = (player.defenderTime + dt) % cycleTime;
-      player.defenderAngle = (player.defenderAngle + dt * 2.7) % FULL_CIRCLE;
-      const time = player.defenderTime;
+      const restDuration = player.defenderRestDuration;
+      const restScale = restDuration / DEFENDER_REST_TIME;
+      const cycleTime = DEFENDER_ACTIVE_TIME + restDuration;
+      // Keep rest progress on the base timeline so attack-speed upgrades don't skip the emergence animation.
+      const elapsed = player.defenderTime < DEFENDER_ACTIVE_TIME ? player.defenderTime
+        : DEFENDER_ACTIVE_TIME + (player.defenderTime - DEFENDER_ACTIVE_TIME) * restScale;
+      const time = (elapsed + dt) % cycleTime;
+      player.defenderTime = time < DEFENDER_ACTIVE_TIME ? time
+        : DEFENDER_ACTIVE_TIME + (time - DEFENDER_ACTIVE_TIME) / restScale;
+      const angularSpeed = DEFENDER_ANGULAR_SPEED * player.projectileSpeed / PLAYER_BASE_PROJECTILE_SPEED;
+      player.defenderAngle = (player.defenderAngle + dt * angularSpeed) % FULL_CIRCLE;
+
       const active = time >= 0 && time < DEFENDER_ACTIVE_TIME;
       const timeUntilActive = time < 0 ? -time : cycleTime - time;
       const timeSinceActive = time < 0 ? Infinity : time - DEFENDER_ACTIVE_TIME;
       const transition = Math.min(timeUntilActive, timeSinceActive);
       const extension = active ? 1 : Math.max(0, 1 - transition / DEFENDER_TRANSITION_TIME);
+      const orbitDistance = DEFENDER_ORBIT_RADIUS * extension;
 
       for (const [index, defender] of player.defenders.entries()) {
         const angle = player.defenderAngle + FULL_CIRCLE * index / player.defenders.length;
         const dx = Math.cos(angle);
         const dy = Math.sin(angle);
-        defender.x = player.x + dx * 118 * extension;
-        defender.y = player.y + dy * 118 * extension;
+        defender.x = player.x + dx * orbitDistance;
+        defender.y = player.y + dy * orbitDistance;
         defender.scale = 1.7 * extension;
         if (!active) {
           defender.contacts.clear();
@@ -2396,7 +2440,8 @@
         ["Explosion damage", `${formatNumber(player.exploding)}x`],
         ["Chain reaction", `${formatNumber(player.chainReaction * 100)}%`],
         ["Wall bounces", player.bounce],
-        ["Defenders", player.defenders.length]
+        ["Defenders", player.defenders.length],
+        ["Rerolls per encounter", player.rerollsPerEncounter]
       ];
       const cellWidth = 310;
       for (let i = 0; i < stats.length; i++) {
@@ -2528,8 +2573,10 @@
         ctx.fillText(`SELECT [${i + 1}]`, x + cardWidth / 2, y + 350);
         upgradeCards.push({ x, y, width: cardWidth, height, upgrade });
       }
-      const { x, y, width, height } = upgradeRerollButton;
-      drawMenuButton("REROLL [R]", x, y, width, height);
+      if (upgradeRerollsRemaining > 0) {
+        const { x, y, width, height } = upgradeRerollButton;
+        drawMenuButton(`REROLL [R] (${upgradeRerollsRemaining})`, x, y, width, height);
+      }
       ctx.textAlign = "left";
     }
 
@@ -2907,7 +2954,7 @@
       }
 
       if (state === "upgrade") {
-        if (pointInRect(point, upgradeRerollButton)) {
+        if (upgradeRerollsRemaining > 0 && pointInRect(point, upgradeRerollButton)) {
           rerollUpgradeCards();
         } else {
           const card = upgradeCards.find(item => pointInRect(point, item));
