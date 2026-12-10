@@ -147,7 +147,7 @@
 
   <script>
     // Update this single value for each release, following MAJOR.MINOR.PATCH.
-    const APP_VERSION = "0.7.0";
+    const APP_VERSION = "0.7.1";
     const HIGH_SCORE_KEY = "ninja-head-survival-high-score";
     const SETTINGS_KEY = "ninja-head-survival-settings";
     const CHEST_DROP_CHANCE = 0.01;
@@ -950,7 +950,7 @@
         this.health = this.maxHealth;
         this.attackDamage *= 10 + 10 * bossesDefeated;
         this.damageReduction = Math.min(0.95, 0.75 + 0.05 * bossesDefeated);
-        this.attackCooldown *= Math.max(0.5, 1 - 0.05 * bossesDefeated);
+        this.attackCooldown *= Math.max(0.5, 3 - 0.05 * bossesDefeated);
         this.attackTimer = 0.6;
         this.summonTimer = BOSS_SUMMON_DELAY;
         this.phase = "walk";
