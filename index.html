@@ -147,7 +147,7 @@
 
   <script>
     // Update this single value for each release, following MAJOR.MINOR.PATCH.
-    const APP_VERSION = "1.6.0";
+    const APP_VERSION = "0.7.0";
     const HIGH_SCORE_KEY = "ninja-head-survival-high-score";
     const SETTINGS_KEY = "ninja-head-survival-settings";
     const CHEST_DROP_CHANCE = 0.01;
@@ -167,8 +167,12 @@
     const HORDE_DURATION = 15;
     const FULL_CIRCLE = Math.PI * 2;
     const PLAYER_BASE_ATTACK_COOLDOWN = 0.55;
-    const PLAYER_MIN_ATTACK_COOLDOWN = 0.12;
+    const PLAYER_MIN_ATTACK_COOLDOWN = 0.05;
     const PLAYER_BASE_PROJECTILE_SPEED = 650;
+    const MAX_ZOMBIE_SLOWNESS = 0.95;
+    const FINAL_SHOUT_HEALTH_THRESHOLD = 0.15;
+    const FINAL_SHOUT_COOLDOWN = 30;
+    const FINAL_SHOUT_RADIUS = 190;
     const DEFENDER_ACTIVE_TIME = 10;
     const DEFENDER_REST_TIME = 5;
     const DEFENDER_TRANSITION_TIME = 0.4;
@@ -179,6 +183,12 @@
     const BOSS_JUMP_WINDUP = 0.72;
     const BOSS_JUMP_DURATION = 0.78;
     const BOSS_JUMP_RECOVERY = 0.48;
+    const BOSS_BARRAGE_SHOTS = 14;
+    const BOSS_BARRAGE_INTERVAL = 0.06;
+    const BOSS_BARRAGE_SPREAD = 1.6;
+    const BOSS_SUMMON_DELAY = 5;
+    const BOSS_SUMMON_COOLDOWN = 20;
+    const DEFENDER_BATON_SWING_TIME = 0.32;
     const DASHER_WINDUP_TIME = 0.65;
     const DASHER_SPEED = 400;
     const DASHER_SIDE_VOLLEYS = 4;
@@ -199,10 +209,20 @@
       Mythic: { weight: 0.5, color: "#ff334f" },
       Exotic: { weight: 0.15, color: "#70ec53" }
     };
+    const UPGRADE_STAT_LIMITS = {
+      armor: 100,
+      criticalHit: 1,
+      dodge: 0.6,
+      slowness: MAX_ZOMBIE_SLOWNESS,
+      chainReaction: 1,
+      finalShout: 1
+    };
     const canvas = document.getElementById("gameCanvas");
     const ctx = canvas.getContext("2d");
-    const zombieSprite = new Image();
-    zombieSprite.src = "./Kostüm1.png";
+    const zombieSprite = loadSprite("zombie.png");
+    const defenderZombieSprite = loadSprite("Defender_zombie.png");
+    const shieldSprite = loadSprite("shield.png");
+    const batonSprite = loadSprite("baton.png");
     const zombieTintCanvas = document.createElement("canvas");
     zombieTintCanvas.width = 58;
     zombieTintCanvas.height = zombieTintCanvas.width;
@@ -227,7 +247,7 @@
     let consumables = [];
     let bloodParticles = [];
     let effectParticles = [];
-    let criticalHitTexts = [];
+    let combatTexts = [];
     let upgradeChoices = [];
     let upgradeSource = "score";
     let upgradeMultiplier = 1;
@@ -275,6 +295,7 @@
       { id: "burst", name: "Burst", icon: "BURST", rarity: "Rare", value: 1 },
       { id: "armor", name: "Armor", icon: "ARMOR", rarity: "Rare", value: 1 },
       { id: "criticalHit", name: "Critical Hit", icon: "CRIT", rarity: "Rare", value: 0.03 },
+      { id: "dodge", name: "Dodge", icon: "DODGE", rarity: "Rare", value: 0.05 },
       { id: "reroll", name: "Reroll", icon: "REROLL", rarity: "Rare", value: 1 },
       { id: "moreProjectiles", name: "More Projectiles", icon: "+STAR", rarity: "Mythic", value: 1 },
       { id: "ricochet", name: "Ricochet", icon: "BOUNCE", rarity: "Mythic", value: 1 },
@@ -285,8 +306,15 @@
       { id: "exploding", name: "Exploding", icon: "BLAST", rarity: "Mythic", value: 0.2 },
       { id: "chainReaction", name: "Chain Reaction", icon: "CHAIN", rarity: "Exotic", value: 0.05 },
       { id: "bounce", name: "Bounce", icon: "WALL", rarity: "Exotic", value: 1 },
-      { id: "defenders", name: "Defenders", icon: "ORBIT", rarity: "Exotic", value: 1 }
+      { id: "defenders", name: "Defenders", icon: "ORBIT", rarity: "Exotic", value: 1 },
+      { id: "finalShout", name: "Finalshout", icon: "HEART", rarity: "Exotic", value: 1 }
     ];
+
+    function loadSprite(filename) {
+      const sprite = new Image();
+      sprite.src = `./${filename}`;
+      return sprite;
+    }
 
     function loadHighScore() {
       try {
@@ -346,6 +374,9 @@
         this.knockback = 1;
         this.armor = 0;
         this.criticalHit = 0;
+        this.dodge = 0;
+        this.finalShout = 0;
+        this.finalShoutCooldown = 0;
         this.knockbackX = 0;
         this.knockbackY = 0;
         this.attackCooldown = PLAYER_BASE_ATTACK_COOLDOWN;
@@ -376,7 +407,12 @@
         return DEFENDER_REST_TIME * this.attackCooldown / PLAYER_BASE_ATTACK_COOLDOWN;
       }
 
+      get finalShoutReady() {
+        return this.finalShout > 0 && this.finalShoutCooldown === 0;
+      }
+
       update(dt) {
+        this.finalShoutCooldown = Math.max(0, this.finalShoutCooldown - dt);
         let dx = 0;
         let dy = 0;
 
@@ -528,10 +564,20 @@
         const dx = target.x - this.x;
         const dy = target.y - this.y;
         const distance = Math.hypot(dx, dy) || 1;
-        const speedMultiplier = 1 - Math.min(0.95, this.slownessAmount);
+        const speedMultiplier = 1 - Math.min(MAX_ZOMBIE_SLOWNESS, this.slownessAmount);
 
         this.x += (dx / distance) * this.speed * speedMultiplier * dt;
         this.y += (dy / distance) * this.speed * speedMultiplier * dt;
+      }
+
+      attackPlayer() {
+        this.attackTimer = this.attackCooldown;
+        hurtPlayer(this.attackDamage, this);
+      }
+
+      takeDamage(damage) {
+        this.health -= damage;
+        if (this.health <= 0) defeatZombie(this);
       }
 
       updateKnockback(dt) {
@@ -571,36 +617,43 @@
 
         const scale = this.radius / 25;
         ctx.scale(scale, scale);
-        const tints = this.statusTints();
-        if (this.type === "normal" && zombieSprite.complete && zombieSprite.naturalWidth > 0) {
-          this.drawSprite(tints);
-        } else {
-          this.drawOriginalBody(tints);
-        }
-
-        if (this.health < this.maxHealth) {
-          ctx.fillStyle = "#2b1d19";
-          ctx.fillRect(-24, -36, 48, 6);
-          ctx.fillStyle = "#d63d36";
-          ctx.fillRect(-24, -36, 48 * Math.max(this.health, 0) / this.maxHealth, 6);
-        }
-
+        this.drawBody(this.statusTints());
+        this.drawHealthBar();
         ctx.restore();
       }
 
-      drawSprite(tints) {
+      drawBody(tints) {
+        if (this.type === "normal" && zombieSprite.complete && zombieSprite.naturalWidth > 0) {
+          this.drawSprite(zombieSprite, tints);
+        } else {
+          this.drawOriginalBody(tints);
+        }
+      }
+
+      drawHealthBar() {
+        if (this.health < this.maxHealth) this.drawBar(this.health / this.maxHealth, "#d63d36");
+      }
+
+      drawBar(fraction, color) {
+        ctx.fillStyle = "#2b1d19";
+        ctx.fillRect(-24, -36, 48, 6);
+        ctx.fillStyle = color;
+        ctx.fillRect(-24, -36, 48 * Math.max(0, fraction), 6);
+      }
+
+      drawSprite(sprite, tints) {
         const size = zombieTintCanvas.width;
-        const scale = size / Math.max(zombieSprite.naturalWidth, zombieSprite.naturalHeight);
-        const width = zombieSprite.naturalWidth * scale;
-        const height = zombieSprite.naturalHeight * scale;
+        const scale = size / Math.max(sprite.naturalWidth, sprite.naturalHeight);
+        const width = sprite.naturalWidth * scale;
+        const height = sprite.naturalHeight * scale;
 
         if (tints.length === 0) {
-          ctx.drawImage(zombieSprite, -width / 2, -height / 2, width, height);
+          ctx.drawImage(sprite, -width / 2, -height / 2, width, height);
           return;
         }
 
         zombieTintCtx.clearRect(0, 0, size, size);
-        zombieTintCtx.drawImage(zombieSprite, (size - width) / 2, (size - height) / 2, width, height);
+        zombieTintCtx.drawImage(sprite, (size - width) / 2, (size - height) / 2, width, height);
         zombieTintCtx.globalCompositeOperation = "source-atop";
         for (const tint of tints) {
           zombieTintCtx.fillStyle = tint;
@@ -765,6 +818,71 @@
       }
     }
 
+    class DefenderZombie extends Zombie {
+      constructor(x, y) {
+        super(x, y, "defender");
+        this.radius = 29;
+        this.normalSpeed = this.speed;
+        this.speed = this.normalSpeed * 0.75;
+        this.attackDamage *= 2;
+        this.damageReduction = 0.75;
+        this.maxShield = this.maxHealth;
+        this.shield = this.maxShield;
+        this.facing = 1;
+        this.swingTime = 0;
+      }
+
+      update(dt, target) {
+        this.swingTime = Math.max(0, this.swingTime - dt);
+        if (Math.abs(target.x - this.x) > 2) this.facing = Math.sign(target.x - this.x);
+        super.update(dt, target);
+      }
+
+      attackPlayer() {
+        this.swingTime = DEFENDER_BATON_SWING_TIME;
+        super.attackPlayer();
+      }
+
+      takeDamage(damage) {
+        if (this.shield <= 0) {
+          super.takeDamage(damage);
+          return;
+        }
+
+        this.shield = Math.max(0, this.shield - damage);
+        if (this.shield === 0) {
+          this.speed = this.normalSpeed * 1.25;
+          this.damageReduction = 0;
+          for (let i = 0; i < 16; i++) spawnEffectParticle(this, "shield");
+        }
+      }
+
+      drawBody(tints) {
+        ctx.save();
+        ctx.scale(this.facing, 1);
+        if (defenderZombieSprite.complete && defenderZombieSprite.naturalWidth > 0) {
+          this.drawSprite(defenderZombieSprite, tints);
+        } else {
+          this.drawOriginalBody(tints);
+        }
+        if (this.shield > 0 && shieldSprite.complete && shieldSprite.naturalWidth > 0) {
+          ctx.drawImage(shieldSprite, -36, -10, 24, 41);
+        }
+        if (batonSprite.complete && batonSprite.naturalWidth > 0) {
+          ctx.translate(22, 14);
+          const progress = 1 - this.swingTime / DEFENDER_BATON_SWING_TIME;
+          ctx.rotate(Math.sin(Math.PI * progress) * 1.65);
+          ctx.drawImage(batonSprite, -3, -33, 18, 35);
+        }
+        ctx.restore();
+      }
+
+      drawHealthBar() {
+        if (this.shield > 0) this.drawBar(this.shield / this.maxShield, "#509eff");
+        else this.drawBar(this.health / this.maxHealth, "#d63d36");
+      }
+    }
+
     class DashingZombie extends Zombie {
       constructor(x, y, type) {
         super(x, y, type);
@@ -798,7 +916,7 @@
           }
         } else {
           const dashTime = Math.min(dt, remainingTime);
-          const step = DASHER_SPEED * (1 - Math.min(0.95, this.slownessAmount)) * dashTime;
+          const step = DASHER_SPEED * (1 - Math.min(MAX_ZOMBIE_SLOWNESS, this.slownessAmount)) * dashTime;
           const x = this.x + Math.cos(this.dashAngle) * step;
           const y = this.y + Math.sin(this.dashAngle) * step;
           this.x = clamp(x, 0, WIDTH);
@@ -834,6 +952,7 @@
         this.damageReduction = Math.min(0.95, 0.75 + 0.05 * bossesDefeated);
         this.attackCooldown *= Math.max(0.5, 1 - 0.05 * bossesDefeated);
         this.attackTimer = 0.6;
+        this.summonTimer = BOSS_SUMMON_DELAY;
         this.phase = "walk";
         this.phaseTime = 0;
         this.walkCycle = 0;
@@ -849,11 +968,12 @@
         updateZombieEffects(this, dt);
         if (this.dead) return;
         this.attackTimer = Math.max(0, this.attackTimer - dt);
+        this.summonTimer = Math.max(0, this.summonTimer - dt);
         this.phaseTime += dt;
         const dx = target.x - this.x;
         const dy = target.y - this.y;
         const distance = Math.hypot(dx, dy);
-        const movement = 1 - Math.min(0.95, this.slownessAmount);
+        const movement = 1 - Math.min(MAX_ZOMBIE_SLOWNESS, this.slownessAmount);
 
         if (this.phase === "slamWindup" && this.phaseTime >= 0.65) {
           this.phase = "slam";
@@ -874,16 +994,28 @@
             this.phaseTime = 0;
             this.attackTimer = this.attackCooldown;
             this.impact(target, this.jumpRadius, this.attackDamage * 2);
+            for (let i = 0; i < 10; i++) fireEnergyBall(this, FULL_CIRCLE * i / 10, this.radius);
           }
         } else if (this.phase === "jumpRecovery" && this.phaseTime >= BOSS_JUMP_RECOVERY) {
           this.phase = "walk";
         } else if (this.phase === "barrage" && this.phaseTime >= this.nextShotTime) {
-          fireEnergyBall(this, this.barrageAngle + (Math.random() - 0.5) * 0.24);
-          this.nextShotTime += 0.12;
+          const progress = (BOSS_BARRAGE_SHOTS - this.shotsLeft) / (BOSS_BARRAGE_SHOTS - 1);
+          const spread = (progress - 0.5) * BOSS_BARRAGE_SPREAD;
+          fireEnergyBall(this, this.barrageAngle + spread + (Math.random() - 0.5) * 0.08);
+          this.nextShotTime += BOSS_BARRAGE_INTERVAL;
           this.shotsLeft -= 1;
           if (this.shotsLeft === 0) {
             this.phase = "walk";
             this.attackTimer = this.attackCooldown;
+          }
+        } else if (this.phase === "summon" && this.phaseTime >= this.nextDefenderTime) {
+          spawnZombie("defender");
+          this.defendersToSummon -= 1;
+          this.nextDefenderTime += 0.11;
+          if (this.defendersToSummon === 0) {
+            this.phase = "walk";
+            this.attackTimer = this.attackCooldown;
+            this.summonTimer = BOSS_SUMMON_COOLDOWN;
           }
         } else if (this.phase === "dashWindup" && this.phaseTime >= 0.45) {
           this.phase = "dash";
@@ -918,7 +1050,11 @@
       startAttack(target, dx, dy, distance) {
         const roll = Math.random();
         this.phaseTime = 0;
-        if (roll < 0.24) {
+        if (this.summonTimer === 0 && roll >= 0.88) {
+          this.phase = "summon";
+          this.defendersToSummon = 5 + Math.floor(Math.random() * 11);
+          this.nextDefenderTime = 0.55;
+        } else if (roll < 0.24) {
           this.phase = "jumpWindup";
           this.jumpStartX = this.x;
           this.jumpStartY = this.y;
@@ -927,7 +1063,7 @@
         } else if (roll < 0.46) {
           this.phase = "barrage";
           this.barrageAngle = Math.atan2(dy, dx);
-          this.shotsLeft = 7;
+          this.shotsLeft = BOSS_BARRAGE_SHOTS;
           this.nextShotTime = 0.45;
         } else if (roll < 0.64 && distance <= this.slamRadius) {
           this.phase = "slamWindup";
@@ -994,6 +1130,25 @@
           }
         }
         this.drawBody(landing);
+        ctx.restore();
+        if (this.phase === "summon" && !this.dead) this.drawSummonWarning();
+      }
+
+      drawSummonWarning() {
+        ctx.save();
+        ctx.fillStyle = "#ff3648";
+        ctx.strokeStyle = "#451219";
+        ctx.lineWidth = 5;
+        ctx.font = "bold 38px Arial";
+        ctx.textAlign = "center";
+        for (const angle of [-0.38, 0, 0.38]) {
+          ctx.save();
+          ctx.translate(this.x + Math.sin(angle) * 104, Math.max(40, this.y - Math.cos(angle) * 101));
+          ctx.rotate(angle);
+          ctx.strokeText("!", 0, 0);
+          ctx.fillText("!", 0, 0);
+          ctx.restore();
+        }
         ctx.restore();
       }
 
@@ -1113,13 +1268,17 @@
     }
 
     class EnergyBall {
-      constructor(source, angle) {
-        this.x = source.x;
-        this.y = source.y;
-        this.radius = 9;
-        this.damage = source.baseAttackDamage;
-        this.vx = Math.cos(angle) * ENERGY_BALL_SPEED;
-        this.vy = Math.sin(angle) * ENERGY_BALL_SPEED;
+      constructor(source, angle, offset = 0) {
+        const dx = Math.cos(angle);
+        const dy = Math.sin(angle);
+        this.x = source.x + dx * offset;
+        this.y = source.y + dy * offset;
+        const fromBoss = source.type === "boss";
+        this.radius = fromBoss ? 12 : 9;
+        const multiplier = fromBoss ? 2 : 1;
+        this.damage = source.baseAttackDamage * multiplier;
+        this.vx = dx * ENERGY_BALL_SPEED * multiplier;
+        this.vy = dy * ENERGY_BALL_SPEED * multiplier;
       }
 
       update(dt) {
@@ -1143,14 +1302,14 @@
         ctx.shadowBlur = 0;
         ctx.fillStyle = "#ffc1a8";
         ctx.beginPath();
-        ctx.arc(this.x, this.y, 4, 0, FULL_CIRCLE);
+        ctx.arc(this.x, this.y, this.radius * 4 / 9, 0, FULL_CIRCLE);
         ctx.fill();
         ctx.restore();
       }
     }
 
-    function fireEnergyBall(source, angle) {
-      energyBalls.push(new EnergyBall(source, angle));
+    function fireEnergyBall(source, angle, offset) {
+      energyBalls.push(new EnergyBall(source, angle, offset));
     }
 
     class ThrowingStar {
@@ -1350,7 +1509,7 @@
           this.vx = (Math.random() - 0.5) * 95;
           this.vy = -50 - Math.random() * 70;
           this.life += 0.45;
-        } else if (type === "critical") {
+        } else if (type === "critical" || type === "shield") {
           const angle = Math.random() * Math.PI * 2;
           const speed = 140 + Math.random() * 170;
           this.x = x;
@@ -1381,13 +1540,14 @@
           weakness: "#b46cdb",
           mud: "#926039",
           ash: "#96948b",
-          critical: "#ffad49"
+          critical: "#ffad49",
+          shield: "#64c8ff"
         };
         ctx.save();
         ctx.globalAlpha = Math.max(0, this.life / this.maxLife);
         ctx.fillStyle = colors[this.type] || "#fff";
         ctx.translate(this.x, this.y);
-        if (this.type === "ice") {
+        if (this.type === "ice" || this.type === "shield") {
           ctx.rotate(Math.PI / 4);
           ctx.fillRect(-this.radius, -this.radius, this.radius * 2, this.radius * 2);
         } else if (this.type === "critical") {
@@ -1447,11 +1607,14 @@
       }
     }
 
-    class CriticalHitText {
-      constructor(x, y) {
+    class CombatText {
+      constructor(x, y, label, color, size = 22) {
         this.x = clamp(x, 24, WIDTH - 24);
         this.y = clamp(y, 38, HEIGHT - 12);
         this.life = 0.55;
+        this.label = label;
+        this.color = color;
+        this.size = size;
       }
 
       update(dt) {
@@ -1463,13 +1626,13 @@
         ctx.save();
         ctx.globalAlpha = clamp(this.life / 0.24, 0, 1);
         ctx.textAlign = "center";
-        ctx.font = "bold 22px Arial";
+        ctx.font = `bold ${this.size}px Arial`;
         ctx.lineWidth = 3;
         ctx.lineJoin = "round";
         ctx.strokeStyle = "#301708";
-        ctx.fillStyle = "#ff9742";
-        ctx.strokeText("crit", this.x, this.y);
-        ctx.fillText("crit", this.x, this.y);
+        ctx.fillStyle = this.color;
+        ctx.strokeText(this.label, this.x, this.y);
+        ctx.fillText(this.label, this.x, this.y);
         ctx.restore();
       }
     }
@@ -1485,7 +1648,7 @@
     }
 
     function showCriticalHit(star, zombie) {
-      criticalHitTexts.push(new CriticalHitText(star.x, zombie.y - zombie.radius - 19));
+      combatTexts.push(new CombatText(star.x, zombie.y - zombie.radius - 19, "crit", "#ff9742"));
       if (!settings.particles) return;
       for (let i = 0; i < 10; i++) {
         effectParticles.push(new EffectParticle(star.x, star.y, "critical"));
@@ -1511,7 +1674,7 @@
       consumables = [];
       bloodParticles = [];
       effectParticles = [];
-      criticalHitTexts = [];
+      combatTexts = [];
       upgradeChoices = [];
       upgradeSource = "score";
       upgradeMultiplier = 1;
@@ -1535,7 +1698,7 @@
       }
     }
 
-    function spawnZombie() {
+    function spawnZombie(type) {
       const side = Math.floor(Math.random() * 4);
       let x;
       let y;
@@ -1554,8 +1717,10 @@
         y = Math.random() * HEIGHT;
       }
 
-      const type = nextZombieType();
-      if (type === "dasher" || type === "shootingDasher") {
+      type = type ?? nextZombieType();
+      if (type === "defender") {
+        zombies.push(new DefenderZombie(x, y));
+      } else if (type === "dasher" || type === "shootingDasher") {
         zombies.push(new DashingZombie(x, y, type));
       } else {
         zombies.push(new Zombie(x, y, type));
@@ -1691,7 +1856,10 @@
       setState("upgrade");
     }
 
-    function dealUpgradeCards(pool = UPGRADE_POOL) {
+    function dealUpgradeCards(excludedIds) {
+      const available = UPGRADE_POOL.filter(upgrade => !isUpgradeMaxed(upgrade.id));
+      const replacements = excludedIds ? available.filter(upgrade => !excludedIds.has(upgrade.id)) : available;
+      const pool = replacements.length >= 3 ? replacements : available;
       upgradeChoices = chooseUpgradeOptions(pool).map(upgrade => {
         if (upgradeSource !== "score") return upgrade;
         const drawTier = rollLuckTier();
@@ -1704,8 +1872,7 @@
       if (upgradeRerollsRemaining <= 0) return;
       upgradeRerollsRemaining -= 1;
       const displayedIds = new Set(upgradeChoices.map(upgrade => upgrade.id));
-      const replacements = UPGRADE_POOL.filter(upgrade => !displayedIds.has(upgrade.id));
-      dealUpgradeCards(replacements.length >= upgradeChoices.length ? replacements : UPGRADE_POOL);
+      dealUpgradeCards(displayedIds);
     }
 
     function advanceUpgradeMilestone() {
@@ -1717,25 +1884,30 @@
       }
     }
 
+    function isUpgradeMaxed(id) {
+      if (id === "attackSpeed") return player.attackCooldown <= PLAYER_MIN_ATTACK_COOLDOWN + Number.EPSILON;
+      const limit = UPGRADE_STAT_LIMITS[id];
+      return limit !== undefined && player[id] >= limit - Number.EPSILON;
+    }
+
     function getUpgradeAmount(upgrade) {
       const multiplier = upgradeMultiplier * (upgrade.drawMultiplier || 1);
-      const amount = upgrade.value * multiplier;
+      let amount = upgrade.value * multiplier;
       if (upgrade.id === "attackSpeed") {
         const remainingReduction = (1 - PLAYER_MIN_ATTACK_COOLDOWN / player.attackCooldown) * 100;
         return Math.min(amount, remainingReduction);
       }
-      if (upgrade.id === "criticalHit") return Math.min(1 - player.criticalHit, amount);
-      if (upgrade.id === "slowness" && player.slowness === 0) return 0.3 * multiplier;
+      if (upgrade.id === "slowness" && player.slowness === 0) amount = 0.3 * multiplier;
       if (upgrade.id === "poison" && player.poison === 0) return 0.3 * multiplier;
       if (upgrade.id === "weakness" && player.weakness === 1) return 0.5 * multiplier;
       if (upgrade.id === "exploding" && player.exploding === 0) {
         return 1 + (multiplier - 1) * upgrade.value;
       }
-      if (upgrade.id === "chainReaction") {
-        const gain = player.chainReaction === 0 ? 0.1 + (multiplier - 1) * upgrade.value : amount;
-        return Math.min(1 - player.chainReaction, gain);
+      if (upgrade.id === "chainReaction" && player.chainReaction === 0) {
+        amount = 0.1 + (multiplier - 1) * upgrade.value;
       }
-      return amount;
+      const limit = UPGRADE_STAT_LIMITS[upgrade.id];
+      return limit === undefined ? amount : clamp(limit - player[upgrade.id], 0, amount);
     }
 
     function upgradeDescription(upgrade) {
@@ -1751,6 +1923,8 @@
         return `+${amount} Armor (${formatNumber(reduction * 100)}% total damage reduction)`;
       }
       if (upgrade.id === "criticalHit") return `+${formatNumber(amount * 100)}% chance to deal ${CRITICAL_DAMAGE_MULTIPLIER}× damage on hit`;
+      if (upgrade.id === "dodge") return `+${formatNumber(amount * 100)}% chance to dodge incoming attacks`;
+      if (upgrade.id === "finalShout") return "Below 15% health, blast nearby foes for 2× damage and 5× knockback.";
       if (upgrade.id === "healthRegeneration") return `+${formatNumber(amount)} health per second`;
       if (upgrade.id === "lifeSteal") return `+${formatNumber(amount)} health per kill`;
       if (upgrade.id === "consumableHealing") return `+${amount} health from each consumable`;
@@ -1772,8 +1946,9 @@
     }
 
     function applyUpgrade(upgrade) {
-      if (state !== "upgrade" || !upgradeChoices.includes(upgrade)) return;
+      if (state !== "upgrade" || !upgradeChoices.includes(upgrade) || isUpgradeMaxed(upgrade.id)) return;
       const amount = getUpgradeAmount(upgrade);
+      if (UPGRADE_STAT_LIMITS[upgrade.id] !== undefined) player[upgrade.id] += amount;
       if (upgrade.id === "damage") player.damage += amount;
       if (upgrade.id === "attackSpeed") {
         player.attackCooldown = Math.max(PLAYER_MIN_ATTACK_COOLDOWN, player.attackCooldown * (1 - amount / 100));
@@ -1781,8 +1956,6 @@
       if (upgrade.id === "projectileSpeed") player.projectileSpeed += amount;
       if (upgrade.id === "speed") player.speed += amount;
       if (upgrade.id === "knockback") player.knockback += amount;
-      if (upgrade.id === "armor") player.armor += amount;
-      if (upgrade.id === "criticalHit") player.criticalHit += amount;
       if (upgrade.id === "maxHealth") {
         player.maxHealth += amount;
         player.health += amount;
@@ -1798,12 +1971,10 @@
       }
       if (upgrade.id === "moreProjectiles") player.moreProjectiles += amount;
       if (upgrade.id === "ricochet") player.ricochet += amount;
-      if (upgrade.id === "slowness") player.slowness += amount;
       if (upgrade.id === "poison") player.poison += amount;
       if (upgrade.id === "burning") player.burning += amount;
       if (upgrade.id === "weakness") player.weakness += amount;
       if (upgrade.id === "exploding") player.exploding += amount;
-      if (upgrade.id === "chainReaction") player.chainReaction += amount;
       if (upgrade.id === "bounce") player.bounce += amount;
       if (upgrade.id === "defenders") {
         for (let i = 0; i < amount; i++) player.defenders.push({ contacts: new Set(), scale: 0 });
@@ -1857,22 +2028,27 @@
       const damage = player.damage * player.exploding;
       // Deaths caused by an explosion append to this queue and are resolved in the same frame.
       for (const source of pendingExplosions) {
-        explosionEffects.push({ x: source.x, y: source.y, life: EXPLOSION_DURATION });
-        for (const zombie of zombies) {
-          if (zombie.dead) continue;
-          if (Math.hypot(zombie.x - source.x, zombie.y - source.y) < EXPLOSION_RADIUS + zombie.radius) {
-            damageZombie(zombie, damage);
-          }
-        }
+        explode(source, EXPLOSION_RADIUS, damage);
       }
       pendingExplosions.length = 0;
+    }
+
+    function explode({ x, y }, radius, damage, knockback = 0) {
+      explosionEffects.push({ x, y, radius, life: EXPLOSION_DURATION });
+      for (const zombie of zombies) {
+        if (zombie.dead) continue;
+        const dx = zombie.x - x;
+        const dy = zombie.y - y;
+        if (Math.hypot(dx, dy) >= radius + zombie.radius) continue;
+        damageZombie(zombie, damage);
+        if (knockback > 0 && !zombie.dead) knockBackZombie(zombie, knockback, dx || (dy === 0 ? 1 : 0), dy);
+      }
     }
 
     function damageZombie(zombie, damage) {
       if (zombie.dead) return;
       const multiplier = zombie.weaknessTimer > 0 ? zombie.weaknessMultiplier : 1;
-      zombie.health -= damage * multiplier * (1 - zombie.damageReduction);
-      if (zombie.health <= 0) defeatZombie(zombie);
+      zombie.takeDamage(damage * multiplier * (1 - zombie.damageReduction));
     }
 
     function armorDamageReduction(armor) {
@@ -1883,6 +2059,11 @@
     function hurtPlayer(damage, attacker, dashing = false) {
       const damageTaken = damage * (1 - armorDamageReduction(player.armor));
       if (damageTaken === 0) return;
+      if (player.dodge > 0 && Math.random() < player.dodge) {
+        combatTexts.push(new CombatText(player.x + 22, player.y - player.radius, "dodged", "#b0e8ff", 17));
+        return;
+      }
+      const previousHealth = player.health;
       player.health -= damageTaken;
       spawnBlood(player.x, player.y, 7, "#c73535");
       if (settings.screenShake) shakeTime = Math.max(shakeTime, attacker?.type === "boss" ? 0.18 : 0.045);
@@ -1894,6 +2075,12 @@
         const pushY = distance > 0 ? dy / distance : (dashing ? attacker.dashY : 0);
         player.knockbackX = 860 * pushX;
         player.knockbackY = 860 * pushY;
+      }
+      const shoutThreshold = player.maxHealth * FINAL_SHOUT_HEALTH_THRESHOLD;
+      if (player.finalShoutReady && previousHealth >= shoutThreshold && player.health < shoutThreshold) {
+        player.finalShoutCooldown = FINAL_SHOUT_COOLDOWN;
+        explode(player, FINAL_SHOUT_RADIUS, player.damage * 2, player.knockback * 5);
+        if (settings.screenShake) shakeTime = Math.max(shakeTime, 0.18);
       }
     }
 
@@ -1934,7 +2121,8 @@
       const timeUntilActive = time < 0 ? -time : cycleTime - time;
       const timeSinceActive = time < 0 ? Infinity : time - DEFENDER_ACTIVE_TIME;
       const transition = Math.min(timeUntilActive, timeSinceActive);
-      const extension = active ? 1 : Math.max(0, 1 - transition / DEFENDER_TRANSITION_TIME);
+      const transitionDuration = time < 0 ? DEFENDER_TRANSITION_TIME : Math.min(DEFENDER_TRANSITION_TIME, restDuration / 3);
+      const extension = active ? 1 : Math.max(0, 1 - transition / transitionDuration);
       const orbitDistance = DEFENDER_ORBIT_RADIUS * extension;
 
       for (const [index, defender] of player.defenders.entries()) {
@@ -2095,8 +2283,8 @@
       effectParticles = effectParticles.filter(particle => particle.life > 0);
       for (const effect of explosionEffects) effect.life -= dt;
       explosionEffects = explosionEffects.filter(effect => effect.life > 0);
-      for (const text of criticalHitTexts) text.update(dt);
-      criticalHitTexts = criticalHitTexts.filter(text => text.life > 0);
+      for (const text of combatTexts) text.update(dt);
+      combatTexts = combatTexts.filter(text => text.life > 0);
 
       for (const chest of chests) chest.update(dt);
       for (const consumable of consumables) consumable.update(dt);
@@ -2122,17 +2310,18 @@
       for (const star of stars) {
         star.update(dt);
       }
-      energyBalls = energyBalls.filter(ball => ball.update(dt));
+      const movingEnergyBalls = energyBalls;
+      energyBalls = [];
+      for (const ball of movingEnergyBalls) {
+        if (ball.update(dt)) energyBalls.push(ball);
+      }
 
       for (const zombie of zombies) {
         zombie.update(dt, player);
         if (zombie.dead || zombie.type === "boss") continue;
 
         const touchingPlayer = Math.hypot(zombie.x - player.x, zombie.y - player.y) < zombie.radius + player.radius;
-        if (touchingPlayer && zombie.attackTimer <= 0) {
-          hurtPlayer(zombie.attackDamage, zombie);
-          zombie.attackTimer = zombie.attackCooldown;
-        }
+        if (touchingPlayer && zombie.attackTimer <= 0) zombie.attackPlayer();
       }
 
       const activeStars = stars.length;
@@ -2230,7 +2419,7 @@
       const healthPercent = player.health / player.maxHealth;
 
       ctx.fillStyle = "rgba(8, 8, 8, 0.55)";
-      ctx.fillRect(22, 20, 340, 92);
+      ctx.fillRect(22, 20, player.finalShout > 0 ? 380 : 340, 92);
 
       ctx.fillStyle = "#f4f0dc";
       ctx.font = "22px Arial";
@@ -2245,10 +2434,11 @@
       ctx.strokeStyle = "#f4f0dc";
       ctx.lineWidth = 2;
       ctx.strokeRect(38, 58, healthWidth, 18);
+      if (player.finalShoutReady) drawFinalShoutHeart(317, 66);
 
       ctx.fillStyle = "#f4f0dc";
       ctx.font = "20px Arial";
-      ctx.fillText(`${formatNumber(player.health)} / ${formatNumber(player.maxHealth)}`, 308, 74);
+      ctx.fillText(`${formatNumber(player.health)} / ${formatNumber(player.maxHealth)}`, player.finalShout > 0 ? 336 : 308, 74);
       ctx.fillText(`Zombies defeated: ${killCount}`, WIDTH - 240, 40);
       ctx.fillText(`Time: ${Math.floor(survivalTime)}s`, WIDTH - 240, 68);
       ctx.fillText(`Next upgrade: ${nextUpgradeScore}`, WIDTH - 240, 96);
@@ -2277,6 +2467,24 @@
       ctx.fillText(`Stars ready: ${player.attackCharges}/${maxCharges}`, 36, HEIGHT - 39);
       ctx.fillStyle = "#d73535";
       ctx.fillRect(36, HEIGHT - 31, 205 * clamp(rechargePercent, 0, 1), 5);
+    }
+
+    function drawFinalShoutHeart(x, y) {
+      ctx.save();
+      ctx.translate(x, y);
+      ctx.beginPath();
+      ctx.moveTo(0, 9);
+      ctx.bezierCurveTo(-3, 5, -10, 2, -10, -3);
+      ctx.bezierCurveTo(-10, -9, -3, -11, 0, -5);
+      ctx.bezierCurveTo(3, -11, 10, -9, 10, -3);
+      ctx.bezierCurveTo(10, 2, 3, 5, 0, 9);
+      ctx.closePath();
+      ctx.fillStyle = "#ed2b40";
+      ctx.strokeStyle = "#090607";
+      ctx.lineWidth = 3;
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
     }
 
     function drawArenaEvent() {
@@ -2390,7 +2598,7 @@
       ctx.textAlign = "left";
     }
 
-    function drawStatCell(label, value, x, y, width) {
+    function drawStatCell(label, value, x, y, width, maxed = false) {
       ctx.fillStyle = "rgba(35, 34, 29, 0.96)";
       ctx.strokeStyle = "#5d594b";
       ctx.lineWidth = 2;
@@ -2401,6 +2609,11 @@
       ctx.font = "16px Arial";
       ctx.fillText(label.toUpperCase(), x + 15, y + 19);
       ctx.textAlign = "right";
+      if (maxed) {
+        ctx.fillStyle = "#eec974";
+        ctx.font = "bold 12px Arial";
+        ctx.fillText("MAX", x + width - 15, y + 15);
+      }
       ctx.fillStyle = "#fff4d5";
       ctx.font = "bold 21px Arial";
       ctx.fillText(value, x + width - 15, y + 33);
@@ -2419,10 +2632,10 @@
 
       const stats = [
         ["Damage", formatNumber(player.damage)],
-        ["Critical hit", `${formatNumber(player.criticalHit * 100)}%`],
+        ["Critical hit", `${formatNumber(player.criticalHit * 100)}%`, "criticalHit"],
         ["Knockback range", formatNumber(player.knockback)],
-        ["Armor", formatNumber(player.armor)],
-        ["Attack cooldown", `${player.attackCooldown.toFixed(2)}s`],
+        ["Armor", formatNumber(player.armor), "armor"],
+        ["Attack cooldown", `${player.attackCooldown.toFixed(2)}s`, "attackSpeed"],
         ["Projectile speed", formatNumber(player.projectileSpeed)],
         ["Movement speed", formatNumber(player.speed)],
         ["Max health", formatNumber(player.maxHealth)],
@@ -2432,22 +2645,25 @@
         ["Burst capacity", formatNumber(1 + player.burst)],
         ["Projectiles", formatNumber(1 + player.moreProjectiles)],
         ["Ricochet", formatNumber(player.ricochet)],
-        ["Slowness", `${formatNumber(player.slowness * 100)}%`],
+        ["Slowness", `${formatNumber(player.slowness * 100)}%`, "slowness"],
         ["Poison tick", `${formatNumber(player.poison)}x`],
         ["Burning tick", `${formatNumber(player.burning)}x`],
         ["Weakness", `${formatNumber(player.weakness)}x`],
         ["Consumable healing", formatNumber(player.consumableHealing)],
         ["Explosion damage", `${formatNumber(player.exploding)}x`],
-        ["Chain reaction", `${formatNumber(player.chainReaction * 100)}%`],
+        ["Chain reaction", `${formatNumber(player.chainReaction * 100)}%`, "chainReaction"],
         ["Wall bounces", player.bounce],
         ["Defenders", player.defenders.length],
-        ["Rerolls per encounter", player.rerollsPerEncounter]
+        ["Rerolls per encounter", player.rerollsPerEncounter],
+        ["Dodge", `${formatNumber(player.dodge * 100)}%`, "dodge"],
+        ["Finalshout", player.finalShout > 0 ? "Unlocked" : "—", "finalShout"]
       ];
       const cellWidth = 310;
       for (let i = 0; i < stats.length; i++) {
         const column = i % 2;
         const row = Math.floor(i / 2);
-        drawStatCell(stats[i][0], stats[i][1], 95 + column * 330, 167 + row * 51, cellWidth);
+        const [label, value, upgradeId] = stats[i];
+        drawStatCell(label, value, 95 + column * 330, 156 + row * 48, cellWidth, isUpgradeMaxed(upgradeId));
       }
 
       pauseButtons.length = 0;
@@ -2714,7 +2930,7 @@
       for (const effect of explosionEffects) {
         const progress = 1 - effect.life / EXPLOSION_DURATION;
         ctx.beginPath();
-        ctx.arc(effect.x, effect.y, EXPLOSION_RADIUS * (0.25 + 0.75 * progress), 0, FULL_CIRCLE);
+        ctx.arc(effect.x, effect.y, effect.radius * (0.25 + 0.75 * progress), 0, FULL_CIRCLE);
         ctx.fillStyle = `rgba(235, 89, 39, ${0.2 * (1 - progress)})`;
         ctx.strokeStyle = `rgba(255, 170, 72, ${0.9 * (1 - progress)})`;
         ctx.lineWidth = 3;
@@ -2735,7 +2951,7 @@
       for (const defender of player.defenders) {
         if (defender.scale > 0) drawShuriken(defender.x, defender.y, survivalTime * 10, defender.scale, true);
       }
-      for (const text of criticalHitTexts) text.draw();
+      for (const text of combatTexts) text.draw();
       drawHud();
       drawArenaEvent();
       ctx.restore();
