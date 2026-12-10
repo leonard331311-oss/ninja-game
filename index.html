@@ -147,7 +147,7 @@
 
   <script>
     // Update this single value for each release, following MAJOR.MINOR.PATCH.
-    const APP_VERSION = "0.7.1";
+    const APP_VERSION = "0.7.2";
     const HIGH_SCORE_KEY = "ninja-head-survival-high-score";
     const SETTINGS_KEY = "ninja-head-survival-settings";
     const CHEST_DROP_CHANCE = 0.01;
@@ -287,7 +287,7 @@
       { id: "projectileSpeed", name: "Projectile Speed", icon: "FAST", rarity: "Common", value: 80 },
       { id: "speed", name: "Movement Speed", icon: "MOVE", rarity: "Common", value: 22.5 },
       { id: "maxHealth", name: "Max Health", icon: "HP", rarity: "Common", value: 8 },
-      { id: "healthRegeneration", name: "Health Regeneration", icon: "REGEN", rarity: "Common", value: 0.1 },
+      { id: "healthRegeneration", name: "Health Regeneration", icon: "REGEN", rarity: "Common", value: 0.2 },
       { id: "knockback", name: "Knockback", icon: "PUSH", rarity: "Common", value: 1 },
       { id: "consumableHealing", name: "Consumable Healing", icon: "HEAL", rarity: "Common", value: 5 },
       { id: "lifeSteal", name: "Life Steal", icon: "LIFE", rarity: "Rare", value: 0.5 },
@@ -821,7 +821,7 @@
     class DefenderZombie extends Zombie {
       constructor(x, y) {
         super(x, y, "defender");
-        this.radius = 29;
+        this.radius = 32;
         this.normalSpeed = this.speed;
         this.speed = this.normalSpeed * 0.75;
         this.attackDamage *= 2;
@@ -866,13 +866,18 @@
           this.drawOriginalBody(tints);
         }
         if (this.shield > 0 && shieldSprite.complete && shieldSprite.naturalWidth > 0) {
-          ctx.drawImage(shieldSprite, -36, -10, 24, 41);
+          const height = 41;
+          const width = height * shieldSprite.naturalWidth / shieldSprite.naturalHeight;
+          ctx.drawImage(shieldSprite, -12 - width, -10, width, height);
         }
         if (batonSprite.complete && batonSprite.naturalWidth > 0) {
-          ctx.translate(22, 14);
+          const height = 35;
+          const width = height * batonSprite.naturalWidth / batonSprite.naturalHeight;
+          ctx.translate(18, 10);
           const progress = 1 - this.swingTime / DEFENDER_BATON_SWING_TIME;
           ctx.rotate(Math.sin(Math.PI * progress) * 1.65);
-          ctx.drawImage(batonSprite, -3, -33, 18, 35);
+          // Place the painted grip on the rotation pivot.
+          ctx.drawImage(batonSprite, -width * 0.14, -height * 0.86, width, height);
         }
         ctx.restore();
       }
